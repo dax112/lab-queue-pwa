@@ -1,8 +1,9 @@
 # LabFlow — Umdawnban Teaching Hospital Lab Queue
 
-An offline-first, bilingual (**Arabic RTL / English LTR**) hospital medical laboratory queue and fast-result Progressive Web App (PWA) built with Vite, React, TypeScript, Tailwind CSS, Dexie.js (IndexedDB), and `vite-plugin-pwa`. Designed for busy hospital labs running on staff smartphones with intermittent or zero internet.
+An offline-first, bilingual (**Arabic RTL / English LTR**) hospital medical laboratory queue and fast-result Progressive Web App (PWA) built with Vite, React, TypeScript, Tailwind CSS, Dexie.js (IndexedDB), and `vite-plugin-pwa`. Designed for busy hospital labs running on staff smartphones with intermittent or zero internet, backed by locked-down **Firebase Authentication + Realtime Database** sync.
 
 - **Live App (تطبيق الويب):** https://lab-queue-pwa.netlify.app
+- **Security Audit Report:** [SECURITY_AUDIT.md](SECURITY_AUDIT.md)
 
 ---
 
@@ -13,10 +14,9 @@ An offline-first, bilingual (**Arabic RTL / English LTR**) hospital medical labo
 - **5 Lab Sections + 39-Test Seeded Catalog:** `Serology`, `Hematology`, `Chemistry`, `Hormones`, and `Parasitology`, editable on-device with sex-aware reference ranges and multi-field / 1-tap qualitative panels.
 - **Wait-All Multi-Section Completion Rule:** One Lab Number spans all paid sections. An order stays `COLLECTED` until every paid test across all sections is saved as `DONE`, then flips automatically to `COMPLETE`.
 - **Unified Copy & Print Card (`بطاقة النتيجة الموحدة`):** Bilingual result card with compact **A4** and **58mm thermal** print layouts plus 1-tap plain-text copy.
-- **Privacy-Safe Ready Board (`شاشة الجاهز`):** Full-screen dark display showing **lab numbers only (never patient names)** with Arabic `speechSynthesis` voice callouts and a Web Audio chime fallback.
-- **Shift Summary & Daily Register CSV:** Live KPIs, status/section breakdown, and UTF-8 BOM CSV export for Excel.
-- **4-Digit Staff PIN (`قفل الموظفين`):** Optional per-device lock protecting patient names and results.
-- **Multi-Device Sync (`المزامنة بين الأجهزة`):** Offline-first IndexedDB storage backed by a durable `sync_outbox` FIFO queue across **Firebase Realtime Database**, **Local Wi-Fi Hotspot**, or **Supabase**.
+- **Privacy-Isolated Ready Board (`شاشة الجاهز`):** Full-screen dark display showing **lab numbers only (never patient names)** via an isolated `/labs/$labId/ready_board/$labNumber` node (`{ "status": "READY", "updated_at": "..." }` only) with Arabic `speechSynthesis` voice callouts.
+- **Data Minimization Toggle (`تقليل البيانات`):** Optional setting to sync **Lab Number + Age/Sex only**, keeping full patient names and receipt numbers strictly local on the reception device and paper slip.
+- **Shift Summary & Formula-Safe Daily Register CSV:** Live KPIs, status/section breakdown, and UTF-8 BOM CSV export hardened against spreadsheet formula injection (`=`, `+`, `-`, `@`).
 
 ---
 
@@ -29,78 +29,71 @@ An offline-first, bilingual (**Arabic RTL / English LTR**) hospital medical labo
 
 ---
 
-## How Phones Connect — Multi-Device Sync (توصيل الهواتف والمزامنة)
+## Locked-Down Multi-Device Sync & Staff Authorization
 
-### 1. Automatic Cloud Sync (Firebase Realtime Database — Default)
-The live Netlify build has Firebase Realtime Database configured at build time (`VITE_FIREBASE_DATABASE_URL` and `VITE_LAB_ID=default`), so every phone that opens the live URL connects automatically without pasting keys:
+LabFlow remains **100% offline-first** on IndexedDB (`Dexie.js`) with a durable `sync_outbox` FIFO queue. Multi-device sync uses **Firebase Authentication (Email/Password Sign-In only — no public Sign-Up)** and a server-enforced **Staff UID Allowlist** in [firebase/database.rules.json](firebase/database.rules.json).
 
-1. Check the status pill next to **LabFlow** in the top header — it should show **Synced** (`متصل ومتزامن`).
-2. Keep **Lab Room / Branch ID** (`معرّف المعمل / الفرع`) set to `default` on every phone (or set the exact same custom ID on all phones in **Settings → PIN & Lab → Multi-Device Sync**).
-3. **Offline Resilience:** When a phone loses signal or is in Airplane Mode, new check-ins and results save immediately to IndexedDB and queue in `sync_outbox` (`Offline • N`). Once connectivity returns, queued changes upload automatically.
+### 1. Admin One-Time Staff Setup (in Firebase Console)
+1. In **Firebase Console → Authentication → Users**, click **Add user** to create an email/password account for your lab staff and copy the generated **User UID**.
+2. In **Firebase Console → Realtime Database → Data**, add:
+   ```json
+   {
+     "allowed_staff": {
+       "default": {
+         "<PASTE_STAFF_UID>": true
+       }
+     }
+   }
+   ```
+   *(Replace `"default"` if your branch uses a custom `VITE_LAB_ID`.)*
+3. Because `/allowed_staff` has `".read": false` and `".write": false` in [firebase/database.rules.json](firebase/database.rules.json), no client or stranger can view or modify the allowlist.
 
-### 2. Fallback: Zero-Internet Local Wi-Fi Hotspot Sync
-If hospital internet is completely down, run the zero-dependency Node.js relay on one laptop connected to a local Wi-Fi hotspot:
+### 2. Signing In on Phones
+1. Tap the **Staff Login** (`تسجيل دخول`) pill in the top header (or open **Settings → PIN & Lab → Multi-Device Sync**).
+2. Enter the admin-created **Staff Email** and **Password** and tap **Sign In to Sync**.
+3. Confirm the header pill turns green (**Synced** / `متصل ومتزامن`).
+4. **Offline Mode:** When signal drops or Airplane Mode is active, check-ins and results save immediately to IndexedDB and queue in `sync_outbox`, uploading automatically once connectivity returns.
 
-```bash
-npm run sync-server
-```
-
-This starts [server/local-sync-server.mjs](server/local-sync-server.mjs) (default port `8787`), serving both the `/api/sync/*` SSE/JSON relay and the built `dist/` PWA over `http://<laptop-ip>:8787`. Open that `http://` URL directly on bench phones and connect under **Settings → PIN & Lab → Multi-Device Sync → Local Wi-Fi** (browsers block HTTPS pages from calling plain HTTP LAN servers).
-
-### 3. Alternative: Supabase Realtime
-Supported via [supabase/schema.sql](supabase/schema.sql) and **Settings → PIN & Lab → Multi-Device Sync → Supabase** (note: `*.supabase.co` may be blocked in Sudan without a VPN or `1.1.1.1` DNS).
+### 3. Data Minimization Option
+Under **Settings (`الإعدادات`) → PIN & Lab (`القفل والمعمل`) → Multi-Device Sync**, toggle **Data Minimization: Sync Lab # + Age/Sex Only** ON if you want patient names and receipt numbers to stay exclusively on the reception phone while benches work by `#001` + Age/Sex.
 
 ---
 
-## Staff PIN (رمز الموظفين — 4 Digits)
+## Local 4-Digit Quick Screen Lock (قفل الشاشة السريع)
 
-- **No Default PIN:** The Staff PIN is **OFF by default** — there is no preset number.
-- **Per-Device Setting:** The PIN is stored locally on each phone (`app_meta` in IndexedDB) and is **not synced** between phones. Set it on each phone you want to lock (you can use the same 4 digits across phones if preferred).
-- **One PIN for All Staff Screens:** On a given phone, the same single 4-digit PIN locks **Collection** (`الاستقبال`), **Bench** (`المعمل`), **Settings** (`الإعدادات`), and exiting the **Ready Board** (`شاشة الجاهز`). There are no separate PINs per screen.
-- **Ready Board Access:** The Ready Board displays lab numbers only (no patient names) and remains visible without a PIN; the PIN is only prompted when tapping **Staff View** (`شاشة الموظفين`) to return to staff screens.
-- **Set / Change / Disable:** Open **Settings (`الإعدادات`) → PIN & Lab (`القفل والمعمل`) → 4-Digit Staff PIN Lock**:
-  - Enter any 4 digits and tap **Save PIN** (`حفظ الرمز`).
-  - To change it, enter a new 4 digits and tap **Save PIN**.
-  - To turn it off, tap **Disable PIN** (`إلغاء القفل`).
-- **Forgotten PIN:** Clearing browser site data for the app resets the PIN, **but also wipes any unsynced local data on that phone**. Always ensure the header shows **Synced** before clearing site data.
+- **Convenience Only (Not Cloud Security):** The 4-digit PIN is a quick per-phone screen lock for leaving a tablet on the Ready Board or stepping away from the counter. Cloud data security is enforced by **Firebase Staff Login + `/allowed_staff` UID rules**.
+- **No Default PIN:** Off by default until set on each phone under **Settings → PIN & Lab**.
+- **Same PIN on That Phone:** One 4-digit PIN locks **Collection**, **Bench**, **Settings**, and exiting the **Ready Board** (`Staff View`).
 
 ---
 
 ## Hospital Name on the Print Card (اسم المستشفى)
 
-- The print/copy result card defaults to **`Umdawnban Teaching Hospital Laboratory`** (EN) / **`معمل مستشفى أم ضوابان التعليمي`** (AR).
-- Any phone can optionally override this locally under **Settings (`الإعدادات`) → PIN & Lab (`القفل والمعمل`) → Hospital / Lab Header**. (This override is saved per device and not synced.)
+- Defaults to **`Umdawnban Teaching Hospital Laboratory`** (EN) / **`معمل مستشفى أم ضوابان التعليمي`** (AR).
+- Can be overridden locally per device under **Settings → PIN & Lab → Hospital / Lab Header**.
 
 ---
 
-## Developer Setup (إعداد المطورين)
+## Developer Setup
 
 ```bash
 npm install
-npm run dev          # Local Vite dev server
-npm run build        # TypeScript check + production PWA build -> dist/
-npm run sync-server  # Start local Wi-Fi hotspot sync relay + static dist/ server
+npm run dev      # Local Vite dev server
+npm run build    # TypeScript check + production PWA build -> dist/
 ```
 
-### Environment Variables
+### Public Build-Time Environment Variables
 
-See [.env.example](.env.example). All `VITE_*` variables are optional build-time defaults (every provider can also be configured at runtime inside **Settings**):
+See [.env.example](.env.example). Only safe public Firebase Web identifiers belong in `VITE_*` variables — **never** place Firebase Admin SDK service-account JSON or private keys in `.env` or Git:
 
 | Variable | Purpose | Default |
 |---|---|---|
+| `VITE_FIREBASE_API_KEY` | Public Firebase Web API Key (for Auth REST sign-in) | _(empty)_ |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Public Firebase Auth domain | _(empty)_ |
 | `VITE_FIREBASE_DATABASE_URL` | Firebase Realtime Database HTTPS URL | _(empty)_ |
-| `VITE_LAB_ID` | Shared lab / branch namespace across devices | `default` |
-| `VITE_LOCAL_SYNC_URL` | Local Wi-Fi hotspot relay URL (e.g. `http://192.168.1.10:8787`) | _(empty)_ |
-| `VITE_SUPABASE_URL` | Optional Supabase project URL | _(empty)_ |
-| `VITE_SUPABASE_ANON_KEY` | Optional Supabase anon public key | _(empty)_ |
-
----
-
-## Firebase Realtime Database Setup
-
-1. Create or open a project in the Firebase Console and enable **Build → Realtime Database** (e.g. `europe-west1`).
-2. Open the **Rules** tab, paste the contents of [firebase/database.rules.json](firebase/database.rules.json), and click **Publish**.
-3. Set `VITE_FIREBASE_DATABASE_URL` (and `VITE_LAB_ID`) in your Netlify environment variables and redeploy.
+| `VITE_FIREBASE_PROJECT_ID` | Public Firebase project ID | _(empty)_ |
+| `VITE_FIREBASE_APP_ID` | Public Firebase Web App ID | _(empty)_ |
+| `VITE_LAB_ID` | Shared lab / branch namespace under `/labs/$labId` | `default` |
 
 ---
 
@@ -110,8 +103,7 @@ Configured in [netlify.toml](netlify.toml), [public/_redirects](public/_redirect
 
 - **Build command:** `npm run build`
 - **Publish directory:** `dist`
-- **SPA fallback:** `/* -> /index.html (200)`
-- **PWA headers:** `no-cache` on `/sw.js`, `/workbox-*.js`, `/index.html`, and `/manifest.webmanifest`; immutable caching on `/assets/*`.
+- **Security headers:** Strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy`, and `Permissions-Policy`.
 
 ---
 
@@ -119,9 +111,8 @@ Configured in [netlify.toml](netlify.toml), [public/_redirects](public/_redirect
 
 ```text
 lab-queue-pwa/
-├── src/            # React UI, Dexie schema/repositories, bilingual i18n, SyncAdapter
-├── server/         # Zero-dependency Node.js local Wi-Fi hotspot sync relay
-├── firebase/       # Firebase Realtime Database security rules & indexes
-├── supabase/       # Optional Supabase PostgreSQL + Realtime schema
-└── public/         # PWA icons, _headers, and _redirects
+├── src/                # React UI, Dexie schema/repositories, Firebase Auth & SyncAdapter
+├── firebase/           # Locked-down Firebase Realtime Database rules (/allowed_staff)
+├── public/             # PWA icons, _headers (CSP), and _redirects
+└── SECURITY_AUDIT.md   # Full security review & live 401 verification proofs
 ```

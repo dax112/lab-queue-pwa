@@ -67,8 +67,22 @@ export function buildPlainTextReport(
   return lines.join('\n');
 }
 
-function escapeCsvCell(value: string | number | boolean | null | undefined): string {
-  const str = value == null ? '' : String(value);
+/**
+ * Escapes CSV values and neutralizes Spreadsheet Formula Injection (CWE-1236)
+ * by prefixing any string cell starting with `=`, `+`, `-`, `@`, `\t`, or `\r`
+ * (including after leading whitespace/control chars) with a literal single quote `'`.
+ */
+export function escapeCsvCell(
+  value: string | number | boolean | null | undefined
+): string {
+  if (value == null) return '';
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  let str = String(value);
+  if (/^[\s\u0000-\u001F]*[=+\-@]/.test(str) || /^[\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

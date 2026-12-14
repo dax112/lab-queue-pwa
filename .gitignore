@@ -1,10 +1,12 @@
 node_modules
 dist
 dist-ssr
-.env
-.env.local
-.env.*.local
+.env*
+!.env.example
 *.local
+*-firebase-adminsdk-*.json
+*service-account*.json
+*.pem
+*.key
 .netlify
-server/data
 .DS_Store

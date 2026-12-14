@@ -2,11 +2,11 @@ import {
   Cloud,
   CloudOff,
   FlaskConical,
+  KeyRound,
   Languages,
   Lock,
   RefreshCw,
   SlidersHorizontal,
-  Wifi,
   WifiOff
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -20,6 +20,7 @@ interface HeaderProps {
   syncSnapshot: SyncSnapshot;
   hasPinEnabled: boolean;
   onSyncNow: () => void;
+  onOpenStaffLogin: () => void;
   onLockNow: () => void;
   onOpenCatalog: () => void;
 }
@@ -31,6 +32,7 @@ export function Header({
   syncSnapshot,
   hasPinEnabled,
   onSyncNow,
+  onOpenStaffLogin,
   onLockNow,
   onOpenCatalog
 }: HeaderProps) {
@@ -57,17 +59,23 @@ export function Header({
         ? ` • ${syncSnapshot.pendingOutboxCount}`
         : '';
 
-    let pillClass = 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
-    let label =
-      syncSnapshot.mode === 'hotspot'
-        ? t.syncStatusHotspot
-        : t.syncStatusConnected;
-    let icon =
-      syncSnapshot.mode === 'hotspot' ? (
-        <Wifi className="h-3 w-3" />
-      ) : (
-        <Cloud className="h-3 w-3" />
+    if (syncSnapshot.status === 'auth_required') {
+      return (
+        <button
+          type="button"
+          onClick={onOpenStaffLogin}
+          className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 ring-1 ring-amber-300 transition active:scale-95 hover:bg-amber-100"
+          title={t.staffAuthTitle}
+        >
+          <KeyRound className="h-3 w-3 text-amber-700" />
+          <span>{`${t.syncStatusAuthRequired}${queuedSuffix}`}</span>
+        </button>
       );
+    }
+
+    let pillClass = 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
+    let label = t.syncStatusConnected;
+    let icon = <Cloud className="h-3 w-3" />;
 
     if (syncSnapshot.status === 'syncing') {
       pillClass = 'bg-sky-50 text-sky-700 ring-1 ring-sky-200';

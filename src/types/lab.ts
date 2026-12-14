@@ -85,31 +85,30 @@ export interface SyncOutboxItem {
   last_error?: string;
 }
 
-export type SyncProvider = 'local' | 'firebase' | 'hotspot' | 'supabase';
+export type SyncProvider = 'local' | 'firebase';
 
 export interface FirebaseSyncConfig {
   provider: 'firebase';
+  apiKey: string;
+  authDomain?: string;
   databaseUrl: string;
+  projectId?: string;
+  appId?: string;
   labId: string;
 }
 
-export interface LocalHotspotSyncConfig {
-  provider: 'hotspot';
-  serverUrl: string;
-  labId: string;
+export type SyncConfig = FirebaseSyncConfig;
+
+export interface StaffAuthUser {
+  uid: string;
+  email: string;
 }
 
-export interface SupabaseSyncConfig {
-  provider?: 'supabase';
-  url: string;
-  anonKey: string;
-  labId: string;
+export interface ReadyBoardItem {
+  lab_number: number;
+  status: 'READY';
+  updated_at: string;
 }
-
-export type SyncConfig =
-  | FirebaseSyncConfig
-  | LocalHotspotSyncConfig
-  | SupabaseSyncConfig;
 
 export interface CreateOrderInput {
   patient_name: string;

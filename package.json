@@ -7,8 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "preview": "vite preview",
-    "sync-server": "node server/local-sync-server.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
     "dexie": "^4.0.10",
@@ -27,5 +26,9 @@
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vite-plugin-pwa": "^0.21.1"
+  },
+  "overrides": {
+    "glob": "^14.0.9",
+    "minimatch": "^11.0.13"
   }
 }

@@ -1,15 +1,10 @@
 import { db } from '../db/schema';
-import type {
-  FirebaseSyncConfig,
-  LocalHotspotSyncConfig,
-  SupabaseSyncConfig,
-  SyncConfig
-} from '../types/lab';
+import type { FirebaseSyncConfig, SyncConfig } from '../types/lab';
 
 const STAFF_PIN_KEY = 'staff_pin';
 const LAB_NAME_KEY = 'lab_display_name';
 const SYNC_CONFIG_KEY = 'sync_config';
-const LEGACY_SUPABASE_SYNC_KEY = 'supabase_sync_config';
+const DATA_MINIMIZATION_KEY = 'sync_data_minimization';
 
 export async function getStaffPin(): Promise<string | null> {
   const row = await db.app_meta.get(STAFF_PIN_KEY);
@@ -43,79 +38,99 @@ export async function setLabDisplayName(name: string): Promise<void> {
   await db.app_meta.put({ key: LAB_NAME_KEY, value: clean });
 }
 
-function getEnvSyncConfig(): SyncConfig | null {
+export async function getDataMinimization(): Promise<boolean> {
+  const row = await db.app_meta.get(DATA_MINIMIZATION_KEY);
+  return row?.value === 'true';
+}
+
+export async function setDataMinimization(enabled: boolean): Promise<void> {
+  await db.app_meta.put({
+    key: DATA_MINIMIZATION_KEY,
+    value: enabled ? 'true' : 'false'
+  });
+}
+
+export function getEnvFirebaseDefaults(): Partial<FirebaseSyncConfig> {
+  const apiKey =
+    (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ?? '';
+  const authDomain =
+    (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() ||
+    undefined;
+  const databaseUrl = (
+    (import.meta.env.VITE_FIREBASE_DATABASE_URL as string | undefined)?.trim() ?? ''
+  ).replace(/\/+$/, '');
+  const projectId =
+    (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim() ||
+    undefined;
+  const appId =
+    (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ||
+    undefined;
   const labId =
     (import.meta.env.VITE_LAB_ID as string | undefined)?.trim() || 'default';
 
-  const firebaseUrl =
-    (import.meta.env.VITE_FIREBASE_DATABASE_URL as string | undefined)?.trim() ?? '';
-  if (firebaseUrl) {
-    return {
-      provider: 'firebase',
-      databaseUrl: firebaseUrl.replace(/\/+$/, ''),
-      labId
-    };
-  }
+  return {
+    apiKey,
+    authDomain,
+    databaseUrl,
+    projectId,
+    appId,
+    labId
+  };
+}
 
-  const localSyncUrl =
-    (import.meta.env.VITE_LOCAL_SYNC_URL as string | undefined)?.trim() ?? '';
-  if (localSyncUrl) {
-    return {
-      provider: 'hotspot',
-      serverUrl: localSyncUrl.replace(/\/+$/, ''),
-      labId
-    };
+function getEnvSyncConfig(): SyncConfig | null {
+  const env = getEnvFirebaseDefaults();
+  if (!env.apiKey || !env.databaseUrl) {
+    return null;
   }
-
-  const supabaseUrl =
-    (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? '';
-  const supabaseAnonKey =
-    (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? '';
-  if (supabaseUrl && supabaseAnonKey) {
-    return {
-      provider: 'supabase',
-      url: supabaseUrl.replace(/\/+$/, ''),
-      anonKey: supabaseAnonKey,
-      labId
-    };
-  }
-
-  return null;
+  return {
+    provider: 'firebase',
+    apiKey: env.apiKey,
+    authDomain: env.authDomain,
+    databaseUrl: env.databaseUrl,
+    projectId: env.projectId,
+    appId: env.appId,
+    labId: env.labId || 'default'
+  };
 }
 
 function normalizeSyncConfig(raw: Record<string, unknown>): SyncConfig | null {
+  if (raw.provider !== 'firebase') return null;
+
+  const env = getEnvFirebaseDefaults();
+  const apiKey =
+    typeof raw.apiKey === 'string' && raw.apiKey.trim()
+      ? raw.apiKey.trim()
+      : env.apiKey ?? '';
+  const databaseUrl =
+    typeof raw.databaseUrl === 'string' && raw.databaseUrl.trim()
+      ? raw.databaseUrl.trim().replace(/\/+$/, '')
+      : env.databaseUrl ?? '';
   const labId =
     typeof raw.labId === 'string' && raw.labId.trim()
       ? raw.labId.trim()
-      : 'default';
+      : env.labId || 'default';
 
-  if (raw.provider === 'firebase' && typeof raw.databaseUrl === 'string') {
-    const databaseUrl = raw.databaseUrl.trim().replace(/\/+$/, '');
-    if (!databaseUrl) return null;
-    const cfg: FirebaseSyncConfig = { provider: 'firebase', databaseUrl, labId };
-    return cfg;
-  }
+  if (!apiKey || !databaseUrl) return null;
 
-  if (raw.provider === 'hotspot' && typeof raw.serverUrl === 'string') {
-    const serverUrl = raw.serverUrl.trim().replace(/\/+$/, '');
-    if (!serverUrl) return null;
-    const cfg: LocalHotspotSyncConfig = { provider: 'hotspot', serverUrl, labId };
-    return cfg;
-  }
-
-  if (
-    (raw.provider === 'supabase' || !raw.provider) &&
-    typeof raw.url === 'string' &&
-    typeof raw.anonKey === 'string'
-  ) {
-    const url = raw.url.trim().replace(/\/+$/, '');
-    const anonKey = raw.anonKey.trim();
-    if (!url || !anonKey) return null;
-    const cfg: SupabaseSyncConfig = { provider: 'supabase', url, anonKey, labId };
-    return cfg;
-  }
-
-  return null;
+  return {
+    provider: 'firebase',
+    apiKey,
+    authDomain:
+      typeof raw.authDomain === 'string' && raw.authDomain.trim()
+        ? raw.authDomain.trim()
+        : env.authDomain,
+    databaseUrl,
+    projectId:
+      typeof raw.projectId === 'string' && raw.projectId.trim()
+        ? raw.projectId.trim()
+        : env.projectId,
+    appId:
+      typeof raw.appId === 'string' && raw.appId.trim()
+        ? raw.appId.trim()
+        : env.appId,
+    labId
+  };
 }
 
 export async function getSyncConfig(): Promise<SyncConfig | null> {
@@ -129,17 +144,6 @@ export async function getSyncConfig(): Promise<SyncConfig | null> {
       const normalized = parsed ? normalizeSyncConfig(parsed) : null;
       if (normalized) return normalized;
     } catch {
-      // Fall through to legacy / env config
-    }
-  }
-
-  const legacyRow = await db.app_meta.get(LEGACY_SUPABASE_SYNC_KEY);
-  if (legacyRow?.value) {
-    try {
-      const parsed = JSON.parse(legacyRow.value) as Record<string, unknown>;
-      const normalized = parsed ? normalizeSyncConfig(parsed) : null;
-      if (normalized) return normalized;
-    } catch {
       // Fall through to env config
     }
   }
@@ -148,8 +152,6 @@ export async function getSyncConfig(): Promise<SyncConfig | null> {
 }
 
 export async function setSyncConfig(config: SyncConfig | null): Promise<void> {
-  await db.app_meta.delete(LEGACY_SUPABASE_SYNC_KEY);
-
   if (!config) {
     await db.app_meta.put({
       key: SYNC_CONFIG_KEY,
@@ -158,47 +160,20 @@ export async function setSyncConfig(config: SyncConfig | null): Promise<void> {
     return;
   }
 
-  if (config.provider === 'firebase') {
-    const normalized: FirebaseSyncConfig = {
-      provider: 'firebase',
-      databaseUrl: config.databaseUrl.trim().replace(/\/+$/, ''),
-      labId: config.labId.trim() || 'default'
-    };
-    if (!normalized.databaseUrl) {
-      throw new Error('Firebase Realtime Database URL is required.');
-    }
-    await db.app_meta.put({
-      key: SYNC_CONFIG_KEY,
-      value: JSON.stringify(normalized)
-    });
-    return;
-  }
-
-  if (config.provider === 'hotspot') {
-    const normalized: LocalHotspotSyncConfig = {
-      provider: 'hotspot',
-      serverUrl: config.serverUrl.trim().replace(/\/+$/, ''),
-      labId: config.labId.trim() || 'default'
-    };
-    if (!normalized.serverUrl) {
-      throw new Error('Local Sync Server URL is required.');
-    }
-    await db.app_meta.put({
-      key: SYNC_CONFIG_KEY,
-      value: JSON.stringify(normalized)
-    });
-    return;
-  }
-
-  const normalized: SupabaseSyncConfig = {
-    provider: 'supabase',
-    url: config.url.trim().replace(/\/+$/, ''),
-    anonKey: config.anonKey.trim(),
+  const normalized: FirebaseSyncConfig = {
+    provider: 'firebase',
+    apiKey: config.apiKey.trim(),
+    authDomain: config.authDomain?.trim() || undefined,
+    databaseUrl: config.databaseUrl.trim().replace(/\/+$/, ''),
+    projectId: config.projectId?.trim() || undefined,
+    appId: config.appId?.trim() || undefined,
     labId: config.labId.trim() || 'default'
   };
-  if (!normalized.url || !normalized.anonKey) {
-    throw new Error('Supabase URL and Anon Key are required.');
+
+  if (!normalized.apiKey || !normalized.databaseUrl) {
+    throw new Error('Firebase Web API Key and Realtime Database URL are required.');
   }
+
   await db.app_meta.put({
     key: SYNC_CONFIG_KEY,
     value: JSON.stringify(normalized)

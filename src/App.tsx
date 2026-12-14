@@ -8,16 +8,24 @@ import { Header } from './components/Header';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { PrintCardModal } from './components/PrintCardModal';
 import { ReadyBoardScreen } from './components/ReadyBoardScreen';
+import { StaffLoginModal } from './components/StaffLoginModal';
 import { initDatabase } from './db/initDb';
 import { db } from './db/schema';
 import { LanguageProvider } from './i18n/LanguageContext';
 import {
+  getDataMinimization,
+  getEnvFirebaseDefaults,
   getLabDisplayName,
   getStaffPin,
   getSyncConfig
 } from './repositories/settingsRepository';
 import { syncManager, type SyncSnapshot } from './sync/syncAdapter';
-import type { AppScreen, SyncConfig, TestCatalogItem } from './types/lab';
+import type {
+  AppScreen,
+  ReadyBoardItem,
+  SyncConfig,
+  TestCatalogItem
+} from './types/lab';
 import { getLocalWorkDate } from './utils/format';
 
 function LabFlowShell() {
@@ -25,10 +33,12 @@ function LabFlowShell() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<AppScreen>('collection');
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [staffLoginOpen, setStaffLoginOpen] = useState(false);
   const [printOrderId, setPrintOrderId] = useState<string | null>(null);
   const [staffPin, setStaffPinState] = useState<string | null>(null);
   const [labDisplayName, setLabDisplayNameState] = useState<string>('');
   const [syncConfig, setSyncConfigState] = useState<SyncConfig | null>(null);
+  const [dataMinimization, setDataMinimizationState] = useState<boolean>(false);
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot>(() =>
     syncManager.getSnapshot()
   );
@@ -44,26 +54,28 @@ function LabFlowShell() {
     return syncManager.subscribe(setSyncSnapshot);
   }, []);
 
-  // Initialize & seed IndexedDB once, then load staff PIN, lab header, and optional Supabase sync
+  // Initialize & seed IndexedDB once, then load local screen-lock PIN, lab header, and locked-down Firebase sync
   useEffect(() => {
     let active = true;
     initDatabase()
       .then(async () => {
-        const [savedPin, savedLabName, savedSync] = await Promise.all([
+        const [savedPin, savedLabName, savedSync, savedMinimize] = await Promise.all([
           getStaffPin(),
           getLabDisplayName(),
-          getSyncConfig()
+          getSyncConfig(),
+          getDataMinimization()
         ]);
         if (!active) return;
         setStaffPinState(savedPin);
         setLabDisplayNameState(savedLabName);
         setSyncConfigState(savedSync);
+        setDataMinimizationState(savedMinimize);
         if (savedPin) {
           setIsLocked(true);
         }
         setDbReady(true);
-        // Start cloud sync in the background if configured (never blocks offline boot)
-        void syncManager.configure(savedSync);
+        // Start locked-down Firebase sync in the background if configured (never blocks offline boot)
+        void syncManager.configure(savedSync, savedMinimize);
       })
       .catch((err) => {
         if (active) {
@@ -97,7 +109,7 @@ function LabFlowShell() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Re-target day-scoped sync adapters when local calendar date rolls over
+  // Re-target day-scoped Firebase sync streams when local calendar date rolls over
   useEffect(() => {
     if (!dbReady || syncManager.mode === 'local') return;
     void syncManager.syncNow(workDate);
@@ -149,10 +161,32 @@ function LabFlowShell() {
     [todaysOrders]
   );
 
-  const readyBoardCount = useMemo(
-    () => todaysOrders.filter((o) => o.status === 'READY').length,
-    [todaysOrders]
-  );
+  // Build privacy-isolated ReadyBoardItem[] (`lab_number` + `updated_at` ONLY — zero `patient_name`)
+  const readyBoardItems = useMemo<ReadyBoardItem[]>(() => {
+    const deliveredNumbers = new Set<number>();
+    const byNumber = new Map<number, ReadyBoardItem>();
+
+    for (const order of todaysOrders) {
+      if (order.status === 'DELIVERED') {
+        deliveredNumbers.add(order.lab_number);
+      } else if (order.status === 'READY') {
+        byNumber.set(order.lab_number, {
+          lab_number: order.lab_number,
+          status: 'READY',
+          updated_at: order.ready_at || order.created_at
+        });
+      }
+    }
+
+    for (const remoteItem of syncSnapshot.remoteReadyBoard) {
+      if (deliveredNumbers.has(remoteItem.lab_number)) continue;
+      if (!byNumber.has(remoteItem.lab_number)) {
+        byNumber.set(remoteItem.lab_number, remoteItem);
+      }
+    }
+
+    return Array.from(byNumber.values());
+  }, [todaysOrders, syncSnapshot.remoteReadyBoard]);
 
   const activePrintOrder = useMemo(
     () => (printOrderId ? todaysOrders.find((o) => o.id === printOrderId) ?? null : null),
@@ -186,8 +220,18 @@ function LabFlowShell() {
 
   const handleSyncConfigUpdated = async (nextConfig: SyncConfig | null) => {
     setSyncConfigState(nextConfig);
-    await syncManager.configure(nextConfig);
+    await syncManager.configure(nextConfig, dataMinimization);
   };
+
+  const handleDataMinimizationUpdated = (enabled: boolean) => {
+    setDataMinimizationState(enabled);
+    syncManager.setDataMinimization(enabled);
+  };
+
+  const effectiveApiKey =
+    syncConfig?.apiKey || getEnvFirebaseDefaults().apiKey || '';
+  const effectiveLabId =
+    syncConfig?.labId || getEnvFirebaseDefaults().labId || 'default';
 
   if (dbError) {
     return (
@@ -208,12 +252,12 @@ function LabFlowShell() {
     );
   }
 
-  // Screen 4: Public Ready Board takes over the full viewport (no staff header/nav, numbers ONLY)
+  // Screen 4: Public Ready Board takes over the full viewport (numbers ONLY — zero Order PII passed)
   if (activeScreen === 'ready_board') {
     return (
       <>
         <ReadyBoardScreen
-          todaysOrders={todaysOrders}
+          readyItems={readyBoardItems}
           onExitToStaff={handleExitReadyBoard}
         />
 
@@ -244,6 +288,13 @@ function LabFlowShell() {
         syncSnapshot={syncSnapshot}
         hasPinEnabled={Boolean(staffPin)}
         onSyncNow={() => void syncManager.syncNow(workDate)}
+        onOpenStaffLogin={() => {
+          if (effectiveApiKey) {
+            setStaffLoginOpen(true);
+          } else {
+            setCatalogOpen(true);
+          }
+        }}
         onLockNow={() => setIsLocked(true)}
         onOpenCatalog={() => setCatalogOpen(true)}
       />
@@ -271,7 +322,7 @@ function LabFlowShell() {
         activeScreen={activeScreen}
         pendingOrdersCount={pendingOrdersCount}
         readyHandOffCount={readyHandOffCount}
-        readyBoardCount={readyBoardCount}
+        readyBoardCount={readyBoardItems.length}
         onSelectScreen={setActiveScreen}
         onOpenCatalog={() => setCatalogOpen(true)}
       />
@@ -285,6 +336,7 @@ function LabFlowShell() {
         staffPin={staffPin}
         labDisplayName={labDisplayName}
         syncConfig={syncConfig}
+        dataMinimization={dataMinimization}
         syncSnapshot={syncSnapshot}
         onPinUpdated={(nextPin) => {
           setStaffPinState(nextPin);
@@ -292,9 +344,18 @@ function LabFlowShell() {
         }}
         onLabNameUpdated={setLabDisplayNameState}
         onSyncConfigUpdated={handleSyncConfigUpdated}
+        onDataMinimizationUpdated={handleDataMinimizationUpdated}
         onSyncNow={() => void syncManager.syncNow(workDate)}
         onLockNow={() => setIsLocked(true)}
         onClose={() => setCatalogOpen(false)}
+      />
+
+      <StaffLoginModal
+        open={staffLoginOpen}
+        apiKey={effectiveApiKey}
+        labId={effectiveLabId}
+        onClose={() => setStaffLoginOpen(false)}
+        onSignedIn={() => void syncManager.syncNow(workDate)}
       />
 
       {activePrintOrder && (

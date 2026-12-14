@@ -4,7 +4,11 @@ import {
   Check,
   Cloud,
   CloudOff,
+  Copy,
+  Download,
+  KeyRound,
   Lock,
+  LogOut,
   Pencil,
   Plus,
   RefreshCw,
@@ -12,9 +16,7 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
-  Wifi,
-  X,
-  Download
+  X
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
@@ -23,14 +25,18 @@ import {
   upsertCatalogTest
 } from '../repositories/catalogRepository';
 import {
+  getEnvFirebaseDefaults,
+  setDataMinimization,
   setLabDisplayName,
   setStaffPin,
   setSyncConfig
 } from '../repositories/settingsRepository';
 import {
+  signInStaffWithEmailPassword,
+  signOutStaff
+} from '../sync/firebaseAuth';
+import {
   testFirebaseConnection,
-  testLocalHotspotConnection,
-  testSupabaseConnection,
   type SyncSnapshot
 } from '../sync/syncAdapter';
 import type {
@@ -42,7 +48,11 @@ import type {
   SyncConfig,
   TestCatalogItem
 } from '../types/lab';
-import { buildDailyRegisterCsv, downloadCsvFile } from '../utils/exportAndPrint';
+import {
+  buildDailyRegisterCsv,
+  copyTextOfflineSafe,
+  downloadCsvFile
+} from '../utils/exportAndPrint';
 import { formatSdg, formatShortTime } from '../utils/format';
 import { SECTION_MAP, SECTIONS } from '../utils/sections';
 
@@ -57,10 +67,12 @@ interface CatalogDrawerProps {
   staffPin: string | null;
   labDisplayName: string;
   syncConfig: SyncConfig | null;
+  dataMinimization: boolean;
   syncSnapshot: SyncSnapshot;
   onPinUpdated: (nextPin: string | null) => void;
   onLabNameUpdated: (nextName: string) => void;
   onSyncConfigUpdated: (nextConfig: SyncConfig | null) => Promise<void>;
+  onDataMinimizationUpdated: (enabled: boolean) => void;
   onSyncNow: () => void;
   onLockNow: () => void;
   onClose: () => void;
@@ -158,10 +170,12 @@ export function CatalogDrawer({
   staffPin,
   labDisplayName,
   syncConfig,
+  dataMinimization,
   syncSnapshot,
   onPinUpdated,
   onLabNameUpdated,
   onSyncConfigUpdated,
+  onDataMinimizationUpdated,
   onSyncNow,
   onLockNow,
   onClose
@@ -173,41 +187,27 @@ export function CatalogDrawer({
   const [editing, setEditing] = useState<TestFormState | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Security / Lab Name / Multi-Device Sync state
+  const envDefaults = useMemo(() => getEnvFirebaseDefaults(), []);
+
+  // Security / Lab Name / Locked-Down Firebase Sync state
   const [pinDraft, setPinDraft] = useState('');
   const [pinSavedFeedback, setPinSavedFeedback] = useState(false);
   const [labNameDraft, setLabNameDraft] = useState(labDisplayName);
   const [labNameSaved, setLabNameSaved] = useState(false);
-  const [syncProviderTab, setSyncProviderTab] = useState<'firebase' | 'hotspot' | 'supabase'>(
-    () => {
-      if (syncConfig?.provider === 'hotspot') return 'hotspot';
-      if (syncConfig && (!syncConfig.provider || syncConfig.provider === 'supabase')) {
-        return 'supabase';
-      }
-      return 'firebase';
-    }
+  const [firebaseApiKeyDraft, setFirebaseApiKeyDraft] = useState(
+    syncConfig?.apiKey ?? envDefaults.apiKey ?? ''
   );
   const [firebaseUrlDraft, setFirebaseUrlDraft] = useState(
-    syncConfig?.provider === 'firebase' ? syncConfig.databaseUrl : ''
+    syncConfig?.databaseUrl ?? envDefaults.databaseUrl ?? ''
   );
-  const [hotspotUrlDraft, setHotspotUrlDraft] = useState(() => {
-    if (syncConfig?.provider === 'hotspot') return syncConfig.serverUrl;
-    if (typeof window !== 'undefined' && window.location.protocol === 'http:') {
-      return window.location.origin;
-    }
-    return '';
-  });
-  const [syncUrlDraft, setSyncUrlDraft] = useState(
-    syncConfig && (!syncConfig.provider || syncConfig.provider === 'supabase')
-      ? syncConfig.url
-      : ''
+  const [syncLabIdDraft, setSyncLabIdDraft] = useState(
+    syncConfig?.labId ?? envDefaults.labId ?? 'default'
   );
-  const [syncKeyDraft, setSyncKeyDraft] = useState(
-    syncConfig && (!syncConfig.provider || syncConfig.provider === 'supabase')
-      ? syncConfig.anonKey
-      : ''
-  );
-  const [syncLabIdDraft, setSyncLabIdDraft] = useState(syncConfig?.labId ?? 'default');
+  const [staffEmailDraft, setStaffEmailDraft] = useState('');
+  const [staffPasswordDraft, setStaffPasswordDraft] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [uidCopied, setUidCopied] = useState(false);
   const [syncTesting, setSyncTesting] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -216,23 +216,10 @@ export function CatalogDrawer({
   }, [labDisplayName]);
 
   useEffect(() => {
-    if (!syncConfig) {
-      setSyncLabIdDraft('default');
-      return;
-    }
-    setSyncLabIdDraft(syncConfig.labId ?? 'default');
-    if (syncConfig.provider === 'firebase') {
-      setSyncProviderTab('firebase');
-      setFirebaseUrlDraft(syncConfig.databaseUrl);
-    } else if (syncConfig.provider === 'hotspot') {
-      setSyncProviderTab('hotspot');
-      setHotspotUrlDraft(syncConfig.serverUrl);
-    } else {
-      setSyncProviderTab('supabase');
-      setSyncUrlDraft(syncConfig.url);
-      setSyncKeyDraft(syncConfig.anonKey);
-    }
-  }, [syncConfig]);
+    setFirebaseApiKeyDraft(syncConfig?.apiKey ?? envDefaults.apiKey ?? '');
+    setFirebaseUrlDraft(syncConfig?.databaseUrl ?? envDefaults.databaseUrl ?? '');
+    setSyncLabIdDraft(syncConfig?.labId ?? envDefaults.labId ?? 'default');
+  }, [syncConfig, envDefaults]);
 
   const catalogById = useMemo(() => {
     const map = new Map<string, TestCatalogItem>();
@@ -404,44 +391,30 @@ export function CatalogDrawer({
   const handleConnectSync = async (e: React.FormEvent) => {
     e.preventDefault();
     setSyncError(null);
+    const apiKey = firebaseApiKeyDraft.trim();
+    const databaseUrl = firebaseUrlDraft.trim().replace(/\/+$/, '');
     const labId = syncLabIdDraft.trim() || 'default';
 
-    let candidate: SyncConfig;
-    if (syncProviderTab === 'firebase') {
-      const databaseUrl = firebaseUrlDraft.trim().replace(/\/+$/, '');
-      if (!databaseUrl) {
-        setSyncError('Firebase Realtime Database URL is required.');
-        return;
-      }
-      candidate = { provider: 'firebase', databaseUrl, labId };
-    } else if (syncProviderTab === 'hotspot') {
-      const serverUrl = hotspotUrlDraft.trim().replace(/\/+$/, '');
-      if (!serverUrl) {
-        setSyncError('Local Hotspot Server URL is required.');
-        return;
-      }
-      candidate = { provider: 'hotspot', serverUrl, labId };
-    } else {
-      const url = syncUrlDraft.trim().replace(/\/+$/, '');
-      const anonKey = syncKeyDraft.trim();
-      if (!url || !anonKey) {
-        setSyncError('Supabase URL & Anon Key are required.');
-        return;
-      }
-      candidate = { provider: 'supabase', url, anonKey, labId };
+    if (!apiKey || !databaseUrl) {
+      setSyncError('Firebase Web API Key and Realtime Database URL are required.');
+      return;
     }
+
+    const candidate: SyncConfig = {
+      provider: 'firebase',
+      apiKey,
+      authDomain: syncConfig?.authDomain ?? envDefaults.authDomain,
+      databaseUrl,
+      projectId: syncConfig?.projectId ?? envDefaults.projectId,
+      appId: syncConfig?.appId ?? envDefaults.appId,
+      labId
+    };
 
     setSyncTesting(true);
     try {
-      const check =
-        candidate.provider === 'firebase'
-          ? await testFirebaseConnection(candidate)
-          : candidate.provider === 'hotspot'
-            ? await testLocalHotspotConnection(candidate)
-            : await testSupabaseConnection(candidate);
-
+      const check = await testFirebaseConnection(candidate);
       if (!check.ok) {
-        setSyncError(check.error ?? 'Connection test failed.');
+        setSyncError(check.error ?? 'Connection verification failed.');
         return;
       }
       await setSyncConfig(candidate);
@@ -453,6 +426,61 @@ export function CatalogDrawer({
     }
   };
 
+  const handleStaffSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const apiKey = firebaseApiKeyDraft.trim();
+    const databaseUrl = firebaseUrlDraft.trim().replace(/\/+$/, '');
+    const labId = syncLabIdDraft.trim() || 'default';
+
+    if (!apiKey) {
+      setAuthError('Enter the Firebase Web API Key below first.');
+      return;
+    }
+
+    setAuthSubmitting(true);
+    try {
+      await signInStaffWithEmailPassword(apiKey, staffEmailDraft, staffPasswordDraft);
+      setStaffPasswordDraft('');
+      if (!syncConfig && databaseUrl) {
+        const autoConfig: SyncConfig = {
+          provider: 'firebase',
+          apiKey,
+          authDomain: envDefaults.authDomain,
+          databaseUrl,
+          projectId: envDefaults.projectId,
+          appId: envDefaults.appId,
+          labId
+        };
+        await setSyncConfig(autoConfig);
+        await onSyncConfigUpdated(autoConfig);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Staff sign-in failed.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleStaffSignOut = () => {
+    setAuthError(null);
+    signOutStaff();
+  };
+
+  const handleCopyUid = async () => {
+    if (!syncSnapshot.authUser?.uid) return;
+    const ok = await copyTextOfflineSafe(syncSnapshot.authUser.uid);
+    if (ok) {
+      setUidCopied(true);
+      window.setTimeout(() => setUidCopied(false), 2000);
+    }
+  };
+
+  const handleToggleDataMinimization = async (next: boolean) => {
+    await setDataMinimization(next);
+    onDataMinimizationUpdated(next);
+  };
+
   const handleDisconnectSync = async () => {
     setSyncError(null);
     await setSyncConfig(null);
@@ -460,15 +488,7 @@ export function CatalogDrawer({
   };
 
   const isSyncConnectDisabled =
-    syncTesting ||
-    (syncProviderTab === 'firebase'
-      ? !firebaseUrlDraft.trim()
-      : syncProviderTab === 'hotspot'
-        ? !hotspotUrlDraft.trim()
-        : !syncUrlDraft.trim() || !syncKeyDraft.trim());
-
-  const isHttpsPage =
-    typeof window !== 'undefined' && window.location.protocol === 'https:';
+    syncTesting || !firebaseApiKeyDraft.trim() || !firebaseUrlDraft.trim();
 
   return (
     <div
@@ -1171,35 +1191,46 @@ export function CatalogDrawer({
               </div>
             </form>
 
-            {/* Multi-Device Sync (Firebase RTDB / Local Wi-Fi Hotspot / Supabase) */}
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+            {/* Locked-Down Multi-Device Sync (Firebase Auth + UID Allowlist + Privacy Controls) */}
+            <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-white p-4">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-sm font-extrabold text-slate-900">
-                    {t.syncTitle}
-                  </h3>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      {t.syncTitle}
+                    </h3>
+                    <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-extrabold text-teal-800 ring-1 ring-teal-200">
+                      {t.syncSudanReadyBadge}
+                    </span>
+                  </div>
                   <p className="mt-0.5 text-xs text-slate-500">{t.syncDesc}</p>
                 </div>
                 <span
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
                     syncSnapshot.mode !== 'local'
-                      ? syncSnapshot.realtimeConnected
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-sky-100 text-sky-800'
+                      ? syncSnapshot.status === 'auth_required'
+                        ? 'bg-amber-100 text-amber-900'
+                        : syncSnapshot.realtimeConnected
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-sky-100 text-sky-800'
                       : 'bg-slate-200 text-slate-600'
                   }`}
                 >
-                  {syncSnapshot.mode === 'hotspot' ? (
-                    <Wifi className="h-3.5 w-3.5" />
-                  ) : syncSnapshot.mode !== 'local' ? (
-                    <Cloud className="h-3.5 w-3.5" />
+                  {syncSnapshot.mode !== 'local' ? (
+                    syncSnapshot.status === 'auth_required' ? (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    ) : (
+                      <Cloud className="h-3.5 w-3.5" />
+                    )
                   ) : (
                     <CloudOff className="h-3.5 w-3.5" />
                   )}
                   {syncSnapshot.mode !== 'local'
-                    ? syncSnapshot.realtimeConnected
-                      ? t.syncRealtimeLive
-                      : t.syncRealtimePolling
+                    ? syncSnapshot.status === 'auth_required'
+                      ? t.syncStatusAuthRequired
+                      : syncSnapshot.realtimeConnected
+                        ? t.syncRealtimeLive
+                        : t.syncRealtimePolling
                     : t.syncStatusLocal}
                 </span>
               </div>
@@ -1223,141 +1254,154 @@ export function CatalogDrawer({
                 </div>
               )}
 
-              {/* Sync Provider Selector Tabs */}
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSyncProviderTab('firebase');
-                    setSyncError(null);
-                  }}
-                  className={`flex flex-col items-center justify-center rounded-lg px-1.5 py-1.5 text-[11px] font-bold transition ${
-                    syncProviderTab === 'firebase'
-                      ? 'bg-white text-teal-800 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{t.syncTabFirebase}</span>
-                  <span className="text-[9px] font-extrabold text-emerald-700">
-                    {t.syncSudanReadyBadge}
-                  </span>
-                </button>
+              {/* Data Minimization Toggle (Lab # + Age/Sex Only) */}
+              <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-teal-200 bg-teal-50/50 p-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-extrabold text-teal-950">
+                    {t.dataMinimizationLabel}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    {t.dataMinimizationDesc}
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={dataMinimization}
+                  onChange={(e) => void handleToggleDataMinimization(e.target.checked)}
+                  className="mt-0.5 h-5 w-5 shrink-0 accent-teal-700"
+                />
+              </label>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSyncProviderTab('hotspot');
-                    setSyncError(null);
-                  }}
-                  className={`flex flex-col items-center justify-center rounded-lg px-1.5 py-1.5 text-[11px] font-bold transition ${
-                    syncProviderTab === 'hotspot'
-                      ? 'bg-white text-teal-800 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{t.syncTabHotspot}</span>
-                  <span className="text-[9px] font-semibold text-slate-500">
-                    LAN / 0-Net
-                  </span>
-                </button>
+              {/* Staff Authentication Box (Sign-In Only — Zero Public Sign-Up) */}
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                  <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+                  <span>{t.staffAuthTitle}</span>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSyncProviderTab('supabase');
-                    setSyncError(null);
-                  }}
-                  className={`flex flex-col items-center justify-center rounded-lg px-1.5 py-1.5 text-[11px] font-bold transition ${
-                    syncProviderTab === 'supabase'
-                      ? 'bg-white text-teal-800 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{t.syncTabSupabase}</span>
-                  <span className="text-[9px] font-semibold text-slate-500">
-                    Postgres
-                  </span>
-                </button>
-              </div>
+                {syncSnapshot.authUser ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-slate-600">
+                        {t.staffSignedInAs}:{' '}
+                        <strong className="font-semibold text-slate-900">
+                          {syncSnapshot.authUser.email}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleStaffSignOut}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                      >
+                        <LogOut className="h-3 w-3" />
+                        <span>{t.staffSignOutBtn}</span>
+                      </button>
+                    </div>
 
-              <form onSubmit={handleConnectSync} className="space-y-2.5">
-                {syncProviderTab === 'firebase' && (
-                  <div>
-                    <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                      {t.syncFirebaseUrlLabel}
-                    </label>
-                    <input
-                      type="url"
-                      dir="ltr"
-                      value={firebaseUrlDraft}
-                      onChange={(e) => setFirebaseUrlDraft(e.target.value)}
-                      placeholder="https://your-project-default-rtdb.firebaseio.com"
-                      className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                    />
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      {t.syncFirebaseHint}
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]">
+                      <div className="min-w-0 truncate">
+                        <span className="font-bold text-slate-500">
+                          {t.staffUidLabel}:{' '}
+                        </span>
+                        <code className="font-mono text-slate-900">
+                          {syncSnapshot.authUser.uid}
+                        </code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyUid()}
+                        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-slate-100 px-2 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+                      >
+                        {uidCopied ? (
+                          <Check className="h-3 w-3 text-emerald-700" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>
+                          {uidCopied ? t.staffCopiedUidBtn : t.staffCopyUidBtn}
+                        </span>
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-slate-500">
+                      {t.staffAllowlistHint}
                     </p>
                   </div>
-                )}
-
-                {syncProviderTab === 'hotspot' && (
-                  <div className="space-y-2">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                        {t.syncHotspotUrlLabel}
-                      </label>
-                      <input
-                        type="url"
-                        dir="ltr"
-                        value={hotspotUrlDraft}
-                        onChange={(e) => setHotspotUrlDraft(e.target.value)}
-                        placeholder="http://192.168.1.10:8787"
-                        className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        {t.syncHotspotHint}
-                      </p>
-                    </div>
-
-                    {isHttpsPage && (
-                      <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-semibold text-amber-900">
-                        {t.syncHotspotHttpsNotice}
+                ) : (
+                  <form onSubmit={handleStaffSignIn} className="space-y-2">
+                    <p className="text-[11px] text-slate-600">{t.staffAuthDesc}</p>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="username"
+                      dir="ltr"
+                      value={staffEmailDraft}
+                      onChange={(e) => setStaffEmailDraft(e.target.value)}
+                      placeholder="tech@hospital.org"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      dir="ltr"
+                      value={staffPasswordDraft}
+                      onChange={(e) => setStaffPasswordDraft(e.target.value)}
+                      placeholder="••••••••"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                    />
+                    {authError && (
+                      <p className="rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700">
+                        {authError}
                       </p>
                     )}
-                  </div>
+                    <button
+                      type="submit"
+                      disabled={
+                        authSubmitting ||
+                        !staffEmailDraft.trim() ||
+                        !staffPasswordDraft
+                      }
+                      className="h-9 w-full rounded-lg bg-slate-900 px-3 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      {authSubmitting ? t.staffSigningInBtn : t.staffSignInBtn}
+                    </button>
+                  </form>
                 )}
+              </div>
 
-                {syncProviderTab === 'supabase' && (
-                  <>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                        {t.syncUrlLabel}
-                      </label>
-                      <input
-                        type="url"
-                        dir="ltr"
-                        value={syncUrlDraft}
-                        onChange={(e) => setSyncUrlDraft(e.target.value)}
-                        placeholder="https://xxxx.supabase.co"
-                        className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                      />
-                    </div>
+              {/* Firebase Connection Configuration */}
+              <form onSubmit={handleConnectSync} className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                    {t.syncApiKeyLabel}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={firebaseApiKeyDraft}
+                    onChange={(e) => setFirebaseApiKeyDraft(e.target.value)}
+                    placeholder="AIzaSy..."
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
 
-                    <div>
-                      <label className="mb-1 block text-[11px] font-bold text-slate-600">
-                        {t.syncKeyLabel}
-                      </label>
-                      <input
-                        type="password"
-                        dir="ltr"
-                        value={syncKeyDraft}
-                        onChange={(e) => setSyncKeyDraft(e.target.value)}
-                        placeholder="eyJhbGciOi..."
-                        className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                      />
-                    </div>
-                  </>
-                )}
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                    {t.syncFirebaseUrlLabel}
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={firebaseUrlDraft}
+                    onChange={(e) => setFirebaseUrlDraft(e.target.value)}
+                    placeholder="https://your-project-default-rtdb.europe-west1.firebasedatabase.app"
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {t.syncFirebaseHint}
+                  </p>
+                </div>
 
                 <div>
                   <label className="mb-1 block text-[11px] font-bold text-slate-600">

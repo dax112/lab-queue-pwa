@@ -8,17 +8,21 @@ import {
   VolumeX
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
-import type { Order } from '../types/lab';
+import type { ReadyBoardItem } from '../types/lab';
 import { formatLabNumber } from '../utils/format';
 import { announceLabNumberArabic } from '../utils/speech';
 
 interface ReadyBoardScreenProps {
-  todaysOrders: Order[];
+  /**
+   * Privacy-isolated Ready Board entries (`{ lab_number, status: 'READY', updated_at }` ONLY).
+   * Full `Order` objects containing `patient_name` are never passed into this component.
+   */
+  readyItems: ReadyBoardItem[];
   onExitToStaff: () => void;
 }
 
 export function ReadyBoardScreen({
-  todaysOrders,
+  readyItems,
   onExitToStaff
 }: ReadyBoardScreenProps) {
   const { t } = useLanguage();
@@ -29,20 +33,17 @@ export function ReadyBoardScreen({
     new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
   );
 
-  const seenReadyIdsRef = useRef<Set<string> | null>(null);
+  const seenReadyNumbersRef = useRef<Set<number> | null>(null);
 
-  // Only show READY orders (strictly lab_number ONLY — never patient_name)
-  const readyOrders = useMemo(
+  const sortedItems = useMemo(
     () =>
-      todaysOrders
-        .filter((o) => o.status === 'READY')
-        .sort((a, b) => {
-          const aTime = a.ready_at ? new Date(a.ready_at).getTime() : 0;
-          const bTime = b.ready_at ? new Date(b.ready_at).getTime() : 0;
-          if (bTime !== aTime) return bTime - aTime;
-          return b.lab_number - a.lab_number;
-        }),
-    [todaysOrders]
+      [...readyItems].sort((a, b) => {
+        const aTime = a.updated_at ? new Date(a.updated_at).getTime() : 0;
+        const bTime = b.updated_at ? new Date(b.updated_at).getTime() : 0;
+        if (bTime !== aTime) return bTime - aTime;
+        return b.lab_number - a.lab_number;
+      }),
+    [readyItems]
   );
 
   // Live waiting-room clock
@@ -66,16 +67,16 @@ export function ReadyBoardScreen({
 
   // Auto-announce newly added READY numbers in Arabic when Sound is ON
   useEffect(() => {
-    const currentIds = new Set(readyOrders.map((o) => o.id));
-    if (seenReadyIdsRef.current === null) {
-      seenReadyIdsRef.current = currentIds;
+    const currentNumbers = new Set(sortedItems.map((item) => item.lab_number));
+    if (seenReadyNumbersRef.current === null) {
+      seenReadyNumbersRef.current = currentNumbers;
       return;
     }
 
-    const newlyReady = readyOrders.filter(
-      (o) => !seenReadyIdsRef.current?.has(o.id)
+    const newlyReady = sortedItems.filter(
+      (item) => !seenReadyNumbersRef.current?.has(item.lab_number)
     );
-    seenReadyIdsRef.current = currentIds;
+    seenReadyNumbersRef.current = currentNumbers;
 
     if (newlyReady.length > 0 && soundEnabled) {
       const latest = newlyReady[0];
@@ -86,7 +87,7 @@ export function ReadyBoardScreen({
       }, 6000);
       return () => window.clearTimeout(clearTimer);
     }
-  }, [readyOrders, soundEnabled]);
+  }, [sortedItems, soundEnabled]);
 
   const handleCallNumber = (labNumber: number) => {
     setNowCalling(labNumber);
@@ -198,7 +199,7 @@ export function ReadyBoardScreen({
         )}
 
         {/* Giant Lab Numbers Grid (STRICTLY NO PATIENT NAMES) */}
-        {readyOrders.length === 0 ? (
+        {sortedItems.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center rounded-3xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
             <p dir="rtl" className="text-2xl font-extrabold text-slate-400 sm:text-3xl">
               {t.readyBoardEmptyAr}
@@ -208,14 +209,14 @@ export function ReadyBoardScreen({
         ) : (
           <>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-              {readyOrders.map((order, idx) => {
-                const isCalling = nowCalling === order.lab_number;
+              {sortedItems.map((item, idx) => {
+                const isCalling = nowCalling === item.lab_number;
                 const isNewest = idx === 0;
                 return (
                   <button
-                    key={order.id}
+                    key={item.lab_number}
                     type="button"
-                    onClick={() => handleCallNumber(order.lab_number)}
+                    onClick={() => handleCallNumber(item.lab_number)}
                     className={`group relative flex min-h-[130px] flex-col items-center justify-center rounded-3xl border-2 px-4 py-6 transition active:scale-95 sm:min-h-[168px] ${
                       isCalling
                         ? 'border-emerald-400 bg-emerald-500/25 shadow-[0_0_40px_rgba(16,185,129,0.35)]'
@@ -225,7 +226,7 @@ export function ReadyBoardScreen({
                     }`}
                   >
                     <span className="font-mono text-5xl font-black tracking-tight tabular-nums text-white sm:text-6xl">
-                      {formatLabNumber(order.lab_number)}
+                      {formatLabNumber(item.lab_number)}
                     </span>
                     <span className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400 opacity-80 group-hover:opacity-100">
                       <Volume2 className="h-3.5 w-3.5" />

@@ -1,21 +1,28 @@
 import { db } from '../db/schema';
 import type {
   FirebaseSyncConfig,
-  LocalHotspotSyncConfig,
   Order,
   OrderStatus,
   OrderTest,
-  SupabaseSyncConfig,
+  ReadyBoardItem,
+  StaffAuthUser,
   SyncConfig,
   SyncOutboxEntity,
   SyncOutboxItem,
   SyncProvider,
   TestCatalogItem
 } from '../types/lab';
-import { getLocalWorkDate } from '../utils/format';
+import { formatLabNumber, getLocalWorkDate } from '../utils/format';
+import {
+  forceRefreshStaffIdToken,
+  getCurrentStaffUser,
+  getValidStaffIdToken,
+  subscribeStaffAuth
+} from './firebaseAuth';
 
 export type SyncStatus =
   | 'local_only'
+  | 'auth_required'
   | 'connected'
   | 'syncing'
   | 'offline'
@@ -28,20 +35,19 @@ export interface SyncSnapshot {
   lastSyncedAt: string | null;
   realtimeConnected: boolean;
   lastError: string | null;
+  authUser: StaffAuthUser | null;
+  dataMinimization: boolean;
+  remoteReadyBoard: ReadyBoardItem[];
 }
 
 export type SyncStatusListener = (snapshot: SyncSnapshot) => void;
 
-/**
- * Pluggable sync adapter interface.
- * Works 100% offline-first via IndexedDB + durable `sync_outbox` FIFO queue,
- * supporting Firebase Realtime Database, Local Wi-Fi Hotspot relay, or Supabase Realtime.
- */
 export interface SyncAdapter {
   readonly mode: SyncProvider;
   getStatus(): SyncStatus;
   getSnapshot(): SyncSnapshot;
   subscribe(listener: SyncStatusListener): () => void;
+  setDataMinimization(enabled: boolean): void;
   start(): Promise<void>;
   stop(): void;
   onOrderCreated(order: Order, orderTests: OrderTest[]): Promise<void>;
@@ -59,6 +65,13 @@ const ORDER_STATUS_RANK: Record<OrderStatus, number> = {
   DELIVERED: 4
 };
 
+class AuthRequiredError extends Error {
+  constructor() {
+    super('Staff sign-in required for cloud sync.');
+    this.name = 'AuthRequiredError';
+  }
+}
+
 function isNavigatorOnline(): boolean {
   return typeof navigator === 'undefined' ? true : navigator.onLine;
 }
@@ -72,9 +85,27 @@ function isValidOrderStatus(val: unknown): val is OrderStatus {
   );
 }
 
+function isMinimizedPatientPlaceholder(name: string | undefined | null): boolean {
+  if (!name) return true;
+  return /^#\d+$/.test(name.trim());
+}
+
 export function sanitizeFirebaseKey(raw: string): string {
-  const cleaned = raw.trim().replace(/[.#$\[\]/\s]+/g, '_').replace(/^_+|_+$/g, '');
+  const cleaned = raw
+    .trim()
+    .replace(/[.#$[\]/\s]+/g, '_')
+    .replace(/^_+|_+$/g, '');
   return cleaned || 'default';
+}
+
+function formatReadyBoardKey(labNumber: number): string {
+  return String(Math.max(1, Math.floor(labNumber))).padStart(3, '0');
+}
+
+function parseReadyBoardKey(key: string): number | null {
+  if (!/^\d{1,6}$/.test(key)) return null;
+  const num = Number(key);
+  return Number.isInteger(num) && num > 0 ? num : null;
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -133,8 +164,17 @@ async function mergeLocalOrder(
   const keepLocalStatus =
     ORDER_STATUS_RANK[existing.status] > ORDER_STATUS_RANK[incoming.status];
 
+  // Protect local patient_name & receipt_no when Data Minimization is active
+  const keepLocalIdentity =
+    !isMinimizedPatientPlaceholder(existing.patient_name) &&
+    isMinimizedPatientPlaceholder(incoming.patient_name);
+
   await db.orders.put({
     ...incoming,
+    patient_name: keepLocalIdentity ? existing.patient_name : incoming.patient_name,
+    receipt_no: keepLocalIdentity
+      ? existing.receipt_no
+      : incoming.receipt_no ?? existing.receipt_no,
     status: keepLocalStatus ? existing.status : incoming.status,
     ready_at: incoming.ready_at ?? existing.ready_at ?? null,
     delivered_at: incoming.delivered_at ?? existing.delivered_at ?? null,
@@ -185,6 +225,17 @@ async function reconcileOrderCompletion(orderId: string): Promise<Order | null> 
 export class LocalOnlySyncAdapter implements SyncAdapter {
   readonly mode = 'local' as const;
   private listeners = new Set<SyncStatusListener>();
+  private dataMinimization = false;
+
+  constructor(dataMinimization = false) {
+    this.dataMinimization = dataMinimization;
+  }
+
+  setDataMinimization(enabled: boolean): void {
+    this.dataMinimization = enabled;
+    const snap = this.getSnapshot();
+    this.listeners.forEach((fn) => fn(snap));
+  }
 
   getStatus(): SyncStatus {
     return 'local_only';
@@ -197,7 +248,10 @@ export class LocalOnlySyncAdapter implements SyncAdapter {
       pendingOutboxCount: 0,
       lastSyncedAt: null,
       realtimeConnected: false,
-      lastError: null
+      lastError: null,
+      authUser: getCurrentStaffUser(),
+      dataMinimization: this.dataMinimization,
+      remoteReadyBoard: []
     };
   }
 
@@ -241,278 +295,6 @@ export class LocalOnlySyncAdapter implements SyncAdapter {
     // No-op in local-only mode.
   }
 }
-
-/**
- * Shared outbox-backed offline-first sync base for remote adapters.
- */
-abstract class OutboxSyncAdapterBase implements SyncAdapter {
-  abstract readonly mode: SyncProvider;
-
-  protected listeners = new Set<SyncStatusListener>();
-  protected status: SyncStatus = isNavigatorOnline() ? 'syncing' : 'offline';
-  protected pendingOutboxCount = 0;
-  protected lastSyncedAt: string | null = null;
-  protected realtimeConnected = false;
-  protected lastError: string | null = null;
-
-  protected started = false;
-  protected flushing = false;
-  protected reconnectTimer: number | null = null;
-  protected pollTimer: number | null = null;
-  protected reconnectAttempt = 0;
-
-  protected abstract connectRealtime(): void;
-  protected abstract disconnectRealtime(): void;
-  protected abstract pushOutboxItem(item: SyncOutboxItem): Promise<void>;
-  abstract pullLatest(workDate?: string): Promise<void>;
-
-  protected get pollIntervalMs(): number {
-    return 20_000;
-  }
-
-  getStatus(): SyncStatus {
-    return this.status;
-  }
-
-  getSnapshot(): SyncSnapshot {
-    return {
-      mode: this.mode,
-      status: this.status,
-      pendingOutboxCount: this.pendingOutboxCount,
-      lastSyncedAt: this.lastSyncedAt,
-      realtimeConnected: this.realtimeConnected,
-      lastError: this.lastError
-    };
-  }
-
-  subscribe(listener: SyncStatusListener): () => void {
-    this.listeners.add(listener);
-    listener(this.getSnapshot());
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  protected emit(): void {
-    const snap = this.getSnapshot();
-    this.listeners.forEach((fn) => fn(snap));
-  }
-
-  protected async refreshOutboxCount(): Promise<number> {
-    const count = await db.sync_outbox.count();
-    this.pendingOutboxCount = count;
-    return count;
-  }
-
-  private handleOnline = (): void => {
-    if (!this.started) return;
-    this.lastError = null;
-    this.connectRealtime();
-    void this.syncNow();
-  };
-
-  private handleOffline = (): void => {
-    if (!this.started) return;
-    this.status = 'offline';
-    this.realtimeConnected = false;
-    this.disconnectRealtime();
-    this.emit();
-  };
-
-  private handleVisibilityChange = (): void => {
-    if (!this.started || document.visibilityState !== 'visible') return;
-    if (isNavigatorOnline()) {
-      if (!this.realtimeConnected) {
-        this.connectRealtime();
-      }
-      void this.syncNow();
-    }
-  };
-
-  async start(): Promise<void> {
-    if (this.started) return;
-    this.started = true;
-
-    await seedUnsyncedLocalOrdersToOutbox();
-    await this.refreshOutboxCount();
-
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', this.handleOnline);
-      window.addEventListener('offline', this.handleOffline);
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    }
-
-    if (!isNavigatorOnline()) {
-      this.status = 'offline';
-      this.emit();
-      return;
-    }
-
-    this.connectRealtime();
-    await this.syncNow();
-
-    this.pollTimer = window.setInterval(() => {
-      if (!this.started || !isNavigatorOnline()) return;
-      if (!this.realtimeConnected || this.pendingOutboxCount > 0) {
-        void this.syncNow();
-      }
-    }, this.pollIntervalMs);
-  }
-
-  stop(): void {
-    this.started = false;
-    this.disconnectRealtime();
-
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.pollTimer !== null) {
-      window.clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', this.handleOnline);
-      window.removeEventListener('offline', this.handleOffline);
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    }
-  }
-
-  protected scheduleReconnect(): void {
-    if (!this.started || this.reconnectTimer !== null) return;
-    const delayMs = Math.min(30_000, 2000 * Math.pow(2, this.reconnectAttempt));
-    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
-
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connectRealtime();
-    }, delayMs);
-  }
-
-  async onOrderCreated(order: Order, orderTests: OrderTest[]): Promise<void> {
-    await enqueueOutbox('order', order.id, order);
-    for (const ot of orderTests) {
-      await enqueueOutbox('order_test', ot.id, ot);
-    }
-    await this.refreshOutboxCount();
-    this.emit();
-    if (isNavigatorOnline()) {
-      void this.flushOutbox();
-    }
-  }
-
-  async onOrderTestSaved(order: Order, orderTest: OrderTest): Promise<void> {
-    await enqueueOutbox('order', order.id, order);
-    await enqueueOutbox('order_test', orderTest.id, orderTest);
-    await this.refreshOutboxCount();
-    this.emit();
-    if (isNavigatorOnline()) {
-      void this.flushOutbox();
-    }
-  }
-
-  async onOrderStatusChanged(order: Order): Promise<void> {
-    await enqueueOutbox('order', order.id, order);
-    await this.refreshOutboxCount();
-    this.emit();
-    if (isNavigatorOnline()) {
-      void this.flushOutbox();
-    }
-  }
-
-  async onCatalogUpdated(item: TestCatalogItem): Promise<void> {
-    await enqueueOutbox('catalog', item.id, item);
-    await this.refreshOutboxCount();
-    this.emit();
-    if (isNavigatorOnline()) {
-      void this.flushOutbox();
-    }
-  }
-
-  async syncNow(workDate: string = getLocalWorkDate()): Promise<void> {
-    if (!isNavigatorOnline()) {
-      this.status = 'offline';
-      this.emit();
-      return;
-    }
-
-    this.status = 'syncing';
-    this.lastError = null;
-    this.emit();
-
-    try {
-      await this.flushOutbox();
-      await this.pullLatest(workDate);
-      await this.refreshOutboxCount();
-      this.lastSyncedAt = new Date().toISOString();
-      this.status = this.pendingOutboxCount > 0 ? 'error' : 'connected';
-      this.emit();
-    } catch (err) {
-      this.lastError = err instanceof Error ? err.message : 'Sync failed';
-      this.status = isNavigatorOnline() ? 'error' : 'offline';
-      this.emit();
-    }
-  }
-
-  /**
-   * Flushes queued local mutations in strict dependency order:
-   * 1) catalog, 2) orders (parent rows), 3) order_tests (child rows).
-   */
-  async flushOutbox(): Promise<void> {
-    if (this.flushing || !isNavigatorOnline()) return;
-    this.flushing = true;
-
-    try {
-      const items = await db.sync_outbox.orderBy('created_at').toArray();
-      if (items.length === 0) return;
-
-      const entityOrder: Record<SyncOutboxEntity, number> = {
-        catalog: 0,
-        order: 1,
-        order_test: 2
-      };
-      items.sort((a, b) => {
-        const diff = entityOrder[a.entity] - entityOrder[b.entity];
-        return diff !== 0 ? diff : a.created_at.localeCompare(b.created_at);
-      });
-
-      for (const item of items) {
-        try {
-          await this.pushOutboxItem(item);
-          await db.sync_outbox.delete(item.id);
-
-          if (item.entity === 'order') {
-            await db.orders.update(item.record_id, { synced: true });
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : 'Push failed';
-          await db.sync_outbox.update(item.id, {
-            attempts: item.attempts + 1,
-            last_error: msg
-          });
-          this.lastError = msg;
-          if (!isNavigatorOnline() || item.entity === 'order') {
-            break;
-          }
-        }
-      }
-
-      await this.refreshOutboxCount();
-      if (this.pendingOutboxCount === 0) {
-        this.lastSyncedAt = new Date().toISOString();
-        this.lastError = null;
-        this.status = 'connected';
-      } else {
-        this.status = isNavigatorOnline() ? 'error' : 'offline';
-      }
-      this.emit();
-    } finally {
-      this.flushing = false;
-    }
-  }
-}
-
-// ==================== FIREBASE REALTIME DATABASE ADAPTER ====================
 
 function normalizeFirebaseOrder(raw: Record<string, unknown>): Order {
   return {
@@ -576,51 +358,539 @@ function normalizeFirebaseCatalog(raw: Record<string, unknown>): TestCatalogItem
 }
 
 /**
- * Zero-dependency Firebase Realtime Database REST + Server-Sent Events (EventSource) adapter.
- * Works directly over HTTPS from Sudan without Cloudflare WAF blocks.
+ * Locked-Down Offline-First Firebase Authentication + Realtime Database Sync Adapter.
+ *
+ * Security controls:
+ * - Authenticates every REST & SSE request with a verified Firebase Auth ID token (`?auth=`).
+ * - Expects server-side `/allowed_staff/$labId/$uid === true` enforcement in `database.rules.json`.
+ * - Isolates Ready Board state in `/labs/$labId/ready_board/$labNumber` (`{ status: 'READY', updated_at }` ONLY).
+ * - Supports Data Minimization (`Lab # + Age/Sex` only, keeping patient names local on the collection device).
  */
-export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
+export class FirebaseSyncAdapter implements SyncAdapter {
   readonly mode = 'firebase' as const;
 
+  private config: FirebaseSyncConfig;
   private databaseUrl: string;
   private labKey: string;
-  private activeWorkDate: string = getLocalWorkDate();
-  private es: EventSource | null = null;
-  private pullDebounceTimer: number | null = null;
+  private dataMinimization: boolean;
 
-  constructor(config: FirebaseSyncConfig) {
-    super();
+  private listeners = new Set<SyncStatusListener>();
+  private status: SyncStatus = 'auth_required';
+  private pendingOutboxCount = 0;
+  private lastSyncedAt: string | null = null;
+  private realtimeConnected = false;
+  private lastError: string | null = null;
+  private authUser: StaffAuthUser | null = getCurrentStaffUser();
+  private readyBoardMap = new Map<number, ReadyBoardItem>();
+
+  private activeWorkDate: string = getLocalWorkDate();
+  private started = false;
+  private flushing = false;
+  private allowlistDenied = false;
+
+  private ordersEs: EventSource | null = null;
+  private testsEs: EventSource | null = null;
+  private readyEs: EventSource | null = null;
+
+  private reconnectTimer: number | null = null;
+  private pollTimer: number | null = null;
+  private tokenCycleTimer: number | null = null;
+  private pullDebounceTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private unsubscribeAuth: (() => void) | null = null;
+
+  constructor(config: FirebaseSyncConfig, dataMinimization = false) {
+    this.config = config;
     this.databaseUrl = config.databaseUrl.trim().replace(/\/+$/, '');
     this.labKey = sanitizeFirebaseKey(config.labId || 'default');
+    this.dataMinimization = dataMinimization;
+    this.status = !this.authUser
+      ? 'auth_required'
+      : isNavigatorOnline()
+        ? 'syncing'
+        : 'offline';
+  }
+
+  setDataMinimization(enabled: boolean): void {
+    this.dataMinimization = enabled;
+    this.emit();
+  }
+
+  getStatus(): SyncStatus {
+    return this.status;
+  }
+
+  private getFilteredReadyBoard(): ReadyBoardItem[] {
+    const items: ReadyBoardItem[] = [];
+    for (const entry of this.readyBoardMap.values()) {
+      const entryDate = getLocalWorkDate(new Date(entry.updated_at));
+      if (entryDate === this.activeWorkDate) {
+        items.push(entry);
+      }
+    }
+    items.sort((a, b) => {
+      const diff =
+        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+      return diff !== 0 ? diff : b.lab_number - a.lab_number;
+    });
+    return items;
+  }
+
+  getSnapshot(): SyncSnapshot {
+    return {
+      mode: 'firebase',
+      status: this.status,
+      pendingOutboxCount: this.pendingOutboxCount,
+      lastSyncedAt: this.lastSyncedAt,
+      realtimeConnected: this.realtimeConnected,
+      lastError: this.lastError,
+      authUser: this.authUser,
+      dataMinimization: this.dataMinimization,
+      remoteReadyBoard: this.getFilteredReadyBoard()
+    };
+  }
+
+  subscribe(listener: SyncStatusListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    const snap = this.getSnapshot();
+    this.listeners.forEach((fn) => fn(snap));
+  }
+
+  private async refreshOutboxCount(): Promise<number> {
+    const count = await db.sync_outbox.count();
+    this.pendingOutboxCount = count;
+    return count;
   }
 
   private labBaseUrl(): string {
     return `${this.databaseUrl}/labs/${encodeURIComponent(this.labKey)}`;
   }
 
-  private dayPath(workDate: string): string {
-    return `${this.labBaseUrl()}/days/${encodeURIComponent(workDate)}`;
+  private ordersDayUrl(workDate: string): string {
+    return `${this.labBaseUrl()}/orders/${encodeURIComponent(workDate)}`;
   }
 
-  override stop(): void {
+  private orderTestsDayUrl(workDate: string): string {
+    return `${this.labBaseUrl()}/order_tests/${encodeURIComponent(workDate)}`;
+  }
+
+  private readyBoardBaseUrl(): string {
+    return `${this.labBaseUrl()}/ready_board`;
+  }
+
+  private withAuthParam(url: string, idToken: string): string {
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}auth=${encodeURIComponent(idToken)}`;
+  }
+
+  private allowlistErrorMessage(): string {
+    const uid = this.authUser?.uid ?? 'unknown';
+    return `Access denied (401): Staff UID "${uid}" is not listed under /allowed_staff/${this.labKey} in Firebase Console.`;
+  }
+
+  private async authedFetch(url: string, init?: RequestInit): Promise<Response> {
+    const token = await getValidStaffIdToken(this.config.apiKey);
+    if (!token) {
+      this.authUser = getCurrentStaffUser();
+      this.status = 'auth_required';
+      this.disconnectRealtime();
+      this.emit();
+      throw new AuthRequiredError();
+    }
+
+    let res = await fetch(this.withAuthParam(url, token), init);
+    if (res.status === 401) {
+      const refreshed = await forceRefreshStaffIdToken(this.config.apiKey);
+      if (!refreshed) {
+        this.authUser = getCurrentStaffUser();
+        this.status = 'auth_required';
+        this.disconnectRealtime();
+        this.emit();
+        throw new AuthRequiredError();
+      }
+      res = await fetch(this.withAuthParam(url, refreshed), init);
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      this.allowlistDenied = true;
+      this.disconnectRealtime();
+      const msg = this.allowlistErrorMessage();
+      this.lastError = msg;
+      this.status = 'error';
+      this.emit();
+      throw new Error(msg);
+    }
+
+    this.allowlistDenied = false;
+    return res;
+  }
+
+  private handleOnline = (): void => {
+    if (!this.started) return;
+    if (!this.authUser) {
+      this.status = 'auth_required';
+      this.emit();
+      return;
+    }
+    this.lastError = null;
+    this.allowlistDenied = false;
+    void this.connectRealtime();
+    void this.syncNow();
+  };
+
+  private handleOffline = (): void => {
+    if (!this.started) return;
+    this.status = 'offline';
+    this.disconnectRealtime();
+    this.emit();
+  };
+
+  private handleVisibilityChange = (): void => {
+    if (!this.started || document.visibilityState !== 'visible') return;
+    if (!this.authUser) return;
+    if (isNavigatorOnline() && !this.allowlistDenied) {
+      if (!this.realtimeConnected) {
+        void this.connectRealtime();
+      }
+      void this.syncNow();
+    }
+  };
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+
+    await seedUnsyncedLocalOrdersToOutbox();
+    await this.refreshOutboxCount();
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleOnline);
+      window.addEventListener('offline', this.handleOffline);
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+
+    this.unsubscribeAuth = subscribeStaffAuth((user) => {
+      const prevUid = this.authUser?.uid ?? null;
+      const nextUid = user?.uid ?? null;
+      this.authUser = user;
+
+      if (!this.started) return;
+
+      if (!user) {
+        this.allowlistDenied = false;
+        this.lastError = null;
+        this.readyBoardMap.clear();
+        this.disconnectRealtime();
+        this.status = 'auth_required';
+        this.emit();
+        return;
+      }
+
+      if (prevUid !== nextUid) {
+        this.allowlistDenied = false;
+        this.lastError = null;
+        if (isNavigatorOnline()) {
+          void this.connectRealtime();
+          void this.syncNow();
+        } else {
+          this.status = 'offline';
+          this.emit();
+        }
+      }
+    });
+
+    this.pollTimer = window.setInterval(() => {
+      if (!this.started || !isNavigatorOnline() || !this.authUser || this.allowlistDenied) {
+        return;
+      }
+      if (!this.realtimeConnected || this.pendingOutboxCount > 0) {
+        void this.syncNow();
+      }
+    }, 20_000);
+
+    // Proactively cycle SSE streams with a refreshed ID token every 45 minutes
+    this.tokenCycleTimer = window.setInterval(() => {
+      if (!this.started || !isNavigatorOnline() || !this.authUser || this.allowlistDenied) {
+        return;
+      }
+      void forceRefreshStaffIdToken(this.config.apiKey).then((token) => {
+        if (token && this.started) {
+          this.disconnectRealtime();
+          void this.connectRealtime();
+        }
+      });
+    }, 45 * 60 * 1000);
+
+    if (!this.authUser) {
+      this.status = 'auth_required';
+      this.emit();
+      return;
+    }
+
+    if (!isNavigatorOnline()) {
+      this.status = 'offline';
+      this.emit();
+      return;
+    }
+
+    await this.connectRealtime();
+    await this.syncNow();
+  }
+
+  stop(): void {
+    this.started = false;
+    this.disconnectRealtime();
+
+    if (this.unsubscribeAuth) {
+      this.unsubscribeAuth();
+      this.unsubscribeAuth = null;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.tokenCycleTimer !== null) {
+      window.clearInterval(this.tokenCycleTimer);
+      this.tokenCycleTimer = null;
+    }
     if (this.pullDebounceTimer !== null) {
       window.clearTimeout(this.pullDebounceTimer);
       this.pullDebounceTimer = null;
     }
-    super.stop();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
   }
 
-  protected async pushOutboxItem(item: SyncOutboxItem): Promise<void> {
+  async onOrderCreated(order: Order, orderTests: OrderTest[]): Promise<void> {
+    await enqueueOutbox('order', order.id, order);
+    for (const ot of orderTests) {
+      await enqueueOutbox('order_test', ot.id, ot);
+    }
+    await this.refreshOutboxCount();
+    this.emit();
+    if (isNavigatorOnline() && this.authUser && !this.allowlistDenied) {
+      void this.flushOutbox();
+    }
+  }
+
+  async onOrderTestSaved(order: Order, orderTest: OrderTest): Promise<void> {
+    await enqueueOutbox('order', order.id, order);
+    await enqueueOutbox('order_test', orderTest.id, orderTest);
+    await this.refreshOutboxCount();
+    this.emit();
+    if (isNavigatorOnline() && this.authUser && !this.allowlistDenied) {
+      void this.flushOutbox();
+    }
+  }
+
+  async onOrderStatusChanged(order: Order): Promise<void> {
+    await enqueueOutbox('order', order.id, order);
+    await this.refreshOutboxCount();
+    this.emit();
+    if (isNavigatorOnline() && this.authUser && !this.allowlistDenied) {
+      void this.flushOutbox();
+    }
+  }
+
+  async onCatalogUpdated(item: TestCatalogItem): Promise<void> {
+    await enqueueOutbox('catalog', item.id, item);
+    await this.refreshOutboxCount();
+    this.emit();
+    if (isNavigatorOnline() && this.authUser && !this.allowlistDenied) {
+      void this.flushOutbox();
+    }
+  }
+
+  async syncNow(workDate: string = getLocalWorkDate()): Promise<void> {
+    if (!this.authUser) {
+      this.status = 'auth_required';
+      this.emit();
+      return;
+    }
+    if (!isNavigatorOnline()) {
+      this.status = 'offline';
+      this.emit();
+      return;
+    }
+
+    this.allowlistDenied = false;
+    this.status = 'syncing';
+    this.lastError = null;
+    this.emit();
+
+    try {
+      await this.flushOutbox();
+      await this.pullLatest(workDate);
+      await this.refreshOutboxCount();
+      this.lastSyncedAt = new Date().toISOString();
+      this.status = this.pendingOutboxCount > 0 ? 'error' : 'connected';
+      if (!this.realtimeConnected) {
+        void this.connectRealtime();
+      }
+      this.emit();
+    } catch (err) {
+      if (err instanceof AuthRequiredError) {
+        this.status = 'auth_required';
+        this.emit();
+        return;
+      }
+      this.lastError = err instanceof Error ? err.message : 'Sync failed';
+      this.status = isNavigatorOnline() ? 'error' : 'offline';
+      this.emit();
+    }
+  }
+
+  async flushOutbox(): Promise<void> {
+    if (this.flushing || !isNavigatorOnline() || !this.authUser || this.allowlistDenied) {
+      return;
+    }
+    this.flushing = true;
+
+    try {
+      const items = await db.sync_outbox.orderBy('created_at').toArray();
+      if (items.length === 0) return;
+
+      const entityOrder: Record<SyncOutboxEntity, number> = {
+        catalog: 0,
+        order: 1,
+        order_test: 2
+      };
+      items.sort((a, b) => {
+        const diff = entityOrder[a.entity] - entityOrder[b.entity];
+        return diff !== 0 ? diff : a.created_at.localeCompare(b.created_at);
+      });
+
+      for (const item of items) {
+        try {
+          await this.pushOutboxItem(item);
+          await db.sync_outbox.delete(item.id);
+
+          if (item.entity === 'order') {
+            await db.orders.update(item.record_id, { synced: true });
+          }
+        } catch (err) {
+          if (err instanceof AuthRequiredError) {
+            this.status = 'auth_required';
+            this.emit();
+            return;
+          }
+          const msg = err instanceof Error ? err.message : 'Push failed';
+          await db.sync_outbox.update(item.id, {
+            attempts: item.attempts + 1,
+            last_error: msg
+          });
+          this.lastError = msg;
+          if (!isNavigatorOnline() || this.allowlistDenied || item.entity === 'order') {
+            break;
+          }
+        }
+      }
+
+      await this.refreshOutboxCount();
+      if (this.pendingOutboxCount === 0 && !this.allowlistDenied) {
+        this.lastSyncedAt = new Date().toISOString();
+        this.lastError = null;
+        this.status = 'connected';
+      } else if (!this.authUser) {
+        this.status = 'auth_required';
+      } else {
+        this.status = isNavigatorOnline() ? 'error' : 'offline';
+      }
+      this.emit();
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private buildOutboundOrderPayload(order: Order): Record<string, unknown> {
+    const minimizedName = formatLabNumber(order.lab_number);
+    return stripUndefined({
+      id: order.id,
+      work_date: order.work_date,
+      lab_number: Number(order.lab_number),
+      patient_name: this.dataMinimization
+        ? minimizedName
+        : order.patient_name || minimizedName,
+      age: order.age || undefined,
+      sex: order.sex || '',
+      receipt_no: this.dataMinimization ? undefined : order.receipt_no || undefined,
+      total_paid: Number(order.total_paid) || 0,
+      is_exempt: Boolean(order.is_exempt),
+      status: order.status,
+      created_at: order.created_at,
+      ready_at: order.ready_at ?? undefined,
+      delivered_at: order.delivered_at ?? undefined
+    });
+  }
+
+  private async syncReadyBoardNode(
+    labNumber: number,
+    effectiveStatus: OrderStatus,
+    readyAt?: string | null
+  ): Promise<void> {
+    const key = formatReadyBoardKey(labNumber);
+    const readyUrl = `${this.readyBoardBaseUrl()}/${encodeURIComponent(key)}.json`;
+
+    if (effectiveStatus === 'READY') {
+      const updatedAt = readyAt || new Date().toISOString();
+      const body = {
+        status: 'READY' as const,
+        updated_at: updatedAt
+      };
+      const res = await this.authedFetch(readyUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => res.statusText);
+        throw new Error(`Firebase ready_board put (${res.status}): ${txt}`);
+      }
+      this.readyBoardMap.set(labNumber, {
+        lab_number: labNumber,
+        status: 'READY',
+        updated_at: updatedAt
+      });
+      return;
+    }
+
+    if (effectiveStatus === 'DELIVERED') {
+      const res = await this.authedFetch(readyUrl, { method: 'DELETE' });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => res.statusText);
+        throw new Error(`Firebase ready_board delete (${res.status}): ${txt}`);
+      }
+      this.readyBoardMap.delete(labNumber);
+    }
+  }
+
+  private async pushOutboxItem(item: SyncOutboxItem): Promise<void> {
     if (item.entity === 'order') {
       const order = JSON.parse(item.payload) as Order;
-      const orderUrl = `${this.dayPath(order.work_date)}/orders/${encodeURIComponent(
+      const orderUrl = `${this.ordersDayUrl(order.work_date)}/${encodeURIComponent(
         order.id
       )}.json`;
 
+      let effectiveStatus: OrderStatus = order.status;
+
       // Protect monotonic forward status progression on Firebase when pushing COLLECTED
       if (order.status === 'COLLECTED') {
-        const statusRes = await fetch(
-          `${this.dayPath(order.work_date)}/orders/${encodeURIComponent(
+        const statusRes = await this.authedFetch(
+          `${this.ordersDayUrl(order.work_date)}/${encodeURIComponent(
             order.id
           )}/status.json`
         );
@@ -630,16 +900,16 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
             isValidOrderStatus(remoteStatus) &&
             ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[order.status]
           ) {
-            const { status: _omitStatus, synced: _omitSynced, ...rest } = order;
-            const patchBody = stripUndefined({
-              ...rest,
-              ready_at: order.ready_at ?? undefined,
-              delivered_at: order.delivered_at ?? undefined
+            effectiveStatus = remoteStatus;
+            const fullPayload = this.buildOutboundOrderPayload({
+              ...order,
+              status: remoteStatus
             });
-            const patchRes = await fetch(orderUrl, {
+            delete fullPayload.status;
+            const patchRes = await this.authedFetch(orderUrl, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(patchBody)
+              body: JSON.stringify(fullPayload)
             });
             if (!patchRes.ok) {
               const txt = await patchRes.text().catch(() => patchRes.statusText);
@@ -652,36 +922,60 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
             ) {
               await db.orders.update(order.id, { status: remoteStatus });
             }
+            await this.syncReadyBoardNode(
+              order.lab_number,
+              effectiveStatus,
+              order.ready_at
+            );
             return;
           }
         }
       }
 
-      const { synced: _omitSynced, ...cleanOrder } = order;
-      const res = await fetch(orderUrl, {
+      const payload = this.buildOutboundOrderPayload(order);
+      const res = await this.authedFetch(orderUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(stripUndefined(cleanOrder))
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         const txt = await res.text().catch(() => res.statusText);
         throw new Error(`Firebase order put (${res.status}): ${txt}`);
       }
+
+      await this.syncReadyBoardNode(
+        order.lab_number,
+        effectiveStatus,
+        order.ready_at
+      );
       return;
     }
 
     if (item.entity === 'order_test') {
       const ot = JSON.parse(item.payload) as OrderTest;
       const parentOrder = await db.orders.get(ot.order_id);
-      const workDate = parentOrder?.work_date || this.activeWorkDate || getLocalWorkDate();
-      const testUrl = `${this.dayPath(workDate)}/order_tests/${encodeURIComponent(
+      const workDate =
+        parentOrder?.work_date || this.activeWorkDate || getLocalWorkDate();
+      const testUrl = `${this.orderTestsDayUrl(workDate)}/${encodeURIComponent(
         ot.id
       )}.json`;
 
-      const res = await fetch(testUrl, {
+      const payload = stripUndefined({
+        id: ot.id,
+        order_id: ot.order_id,
+        test_id: ot.test_id,
+        section: ot.section,
+        result_value: ot.result_value ?? '',
+        flag: ot.flag ?? '',
+        status: ot.status,
+        completed_by: ot.completed_by ?? undefined,
+        completed_at: ot.completed_at ?? undefined
+      });
+
+      const res = await this.authedFetch(testUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(stripUndefined({ ...ot }))
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         const txt = await res.text().catch(() => res.statusText);
@@ -695,7 +989,7 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       const catUrl = `${this.labBaseUrl()}/tests_catalog/${encodeURIComponent(
         cat.id
       )}.json`;
-      const res = await fetch(catUrl, {
+      const res = await this.authedFetch(catUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(stripUndefined({ ...cat }))
@@ -709,8 +1003,8 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
 
   private async pushRemoteOrderComplete(order: Order): Promise<void> {
     try {
-      await fetch(
-        `${this.dayPath(order.work_date)}/orders/${encodeURIComponent(order.id)}.json`,
+      await this.authedFetch(
+        `${this.ordersDayUrl(order.work_date)}/${encodeURIComponent(order.id)}.json`,
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -723,38 +1017,52 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
   }
 
   async pullLatest(workDate: string = getLocalWorkDate()): Promise<void> {
-    if (!isNavigatorOnline()) return;
+    if (!isNavigatorOnline() || !this.authUser) return;
 
     if (workDate !== this.activeWorkDate) {
       this.activeWorkDate = workDate;
       if (this.started) {
         this.disconnectRealtime();
-        this.connectRealtime();
+        void this.connectRealtime();
       }
     }
 
-    const [dayRes, catalogRes] = await Promise.all([
-      fetch(`${this.dayPath(workDate)}.json`),
-      fetch(`${this.labBaseUrl()}/tests_catalog.json`)
+    const [ordersRes, testsRes, catalogRes, readyRes] = await Promise.all([
+      this.authedFetch(`${this.ordersDayUrl(workDate)}.json`),
+      this.authedFetch(`${this.orderTestsDayUrl(workDate)}.json`),
+      this.authedFetch(`${this.labBaseUrl()}/tests_catalog.json`),
+      this.authedFetch(`${this.readyBoardBaseUrl()}.json`)
     ]);
 
-    if (!dayRes.ok) {
-      throw new Error(`Firebase pull failed (${dayRes.status})`);
+    if (!ordersRes.ok) {
+      throw new Error(`Firebase orders pull failed (${ordersRes.status})`);
+    }
+    if (!testsRes.ok) {
+      throw new Error(`Firebase order_tests pull failed (${testsRes.status})`);
     }
 
-    const dayData = (await dayRes.json()) as {
-      orders?: Record<string, Record<string, unknown>> | null;
-      order_tests?: Record<string, Record<string, unknown>> | null;
-    } | null;
-
+    const ordersData = (await ordersRes.json()) as Record<
+      string,
+      Record<string, unknown>
+    > | null;
+    const testsData = (await testsRes.json()) as Record<
+      string,
+      Record<string, unknown>
+    > | null;
     const catalogData = catalogRes.ok
       ? ((await catalogRes.json()) as Record<string, Record<string, unknown>> | null)
       : null;
+    const readyData = readyRes.ok
+      ? ((await readyRes.json()) as Record<
+          string,
+          { status?: unknown; updated_at?: unknown }
+        > | null)
+      : null;
 
-    const remoteOrders = dayData?.orders ? Object.values(dayData.orders) : [];
-    const remoteOrderTests = dayData?.order_tests
-      ? Object.values(dayData.order_tests)
-      : [];
+    this.applyFullReadyBoardSnapshot(readyData);
+
+    const remoteOrders = ordersData ? Object.values(ordersData) : [];
+    const remoteOrderTests = testsData ? Object.values(testsData) : [];
     const remoteCatalog = catalogData ? Object.values(catalogData) : [];
 
     const outboxItems = await db.sync_outbox.toArray();
@@ -799,87 +1107,185 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
     }
   }
 
-  protected connectRealtime(): void {
-    if (!this.started || !isNavigatorOnline() || typeof EventSource === 'undefined') {
+  private applyFullReadyBoardSnapshot(
+    readyData: Record<string, { status?: unknown; updated_at?: unknown }> | null
+  ): void {
+    this.readyBoardMap.clear();
+    if (!readyData || typeof readyData !== 'object') return;
+    for (const [key, val] of Object.entries(readyData)) {
+      const labNum = parseReadyBoardKey(key);
+      if (
+        labNum !== null &&
+        val &&
+        typeof val === 'object' &&
+        val.status === 'READY' &&
+        typeof val.updated_at === 'string'
+      ) {
+        this.readyBoardMap.set(labNum, {
+          lab_number: labNum,
+          status: 'READY',
+          updated_at: val.updated_at
+        });
+      }
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (
+      !this.started ||
+      !this.authUser ||
+      this.allowlistDenied ||
+      this.reconnectTimer !== null
+    ) {
+      return;
+    }
+    const delayMs = Math.min(30_000, 2000 * Math.pow(2, this.reconnectAttempt));
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connectRealtime();
+    }, delayMs);
+  }
+
+  private async connectRealtime(): Promise<void> {
+    if (
+      !this.started ||
+      !isNavigatorOnline() ||
+      !this.authUser ||
+      this.allowlistDenied ||
+      typeof EventSource === 'undefined'
+    ) {
       return;
     }
     if (
-      this.es &&
-      (this.es.readyState === EventSource.OPEN ||
-        this.es.readyState === EventSource.CONNECTING)
+      this.ordersEs &&
+      (this.ordersEs.readyState === EventSource.OPEN ||
+        this.ordersEs.readyState === EventSource.CONNECTING)
     ) {
       return;
     }
 
+    const token = await getValidStaffIdToken(this.config.apiKey);
+    if (!token || !this.started) {
+      this.authUser = getCurrentStaffUser();
+      this.status = 'auth_required';
+      this.emit();
+      return;
+    }
+
+    this.disconnectRealtime();
+
     try {
-      const sseUrl = `${this.dayPath(this.activeWorkDate)}.json`;
-      const es = new EventSource(sseUrl);
-      this.es = es;
+      const ordersStream = new EventSource(
+        this.withAuthParam(`${this.ordersDayUrl(this.activeWorkDate)}.json`, token)
+      );
+      const testsStream = new EventSource(
+        this.withAuthParam(`${this.orderTestsDayUrl(this.activeWorkDate)}.json`, token)
+      );
+      const readyStream = new EventSource(
+        this.withAuthParam(`${this.readyBoardBaseUrl()}.json`, token)
+      );
 
-      es.addEventListener('open', () => {
-        if (!this.started) {
-          es.close();
-          return;
-        }
-        this.reconnectAttempt = 0;
-        this.realtimeConnected = true;
-        if (this.pendingOutboxCount === 0) {
-          this.status = 'connected';
-        }
-        this.emit();
-      });
+      this.ordersEs = ordersStream;
+      this.testsEs = testsStream;
+      this.readyEs = readyStream;
 
-      // Firebase RTDB uses named SSE events ('put', 'patch', 'keep-alive', 'cancel', 'auth_revoked')
-      es.addEventListener('put', (evt) => {
-        void this.handleFirebaseSse('put', (evt as MessageEvent).data);
-      });
-
-      es.addEventListener('patch', (evt) => {
-        void this.handleFirebaseSse('patch', (evt as MessageEvent).data);
-      });
-
-      es.addEventListener('keep-alive', () => {
-        if (!this.realtimeConnected) {
+      const bindCommonLifecycle = (stream: EventSource) => {
+        stream.addEventListener('open', () => {
+          if (!this.started) {
+            stream.close();
+            return;
+          }
+          this.reconnectAttempt = 0;
           this.realtimeConnected = true;
+          if (this.pendingOutboxCount === 0 && !this.allowlistDenied) {
+            this.status = 'connected';
+          }
           this.emit();
-        }
-      });
+        });
 
-      es.addEventListener('cancel', () => {
-        this.lastError = 'Firebase Realtime permission denied or cancelled.';
-        this.disconnectRealtime();
-        this.status = 'error';
-        this.emit();
-      });
+        stream.addEventListener('keep-alive', () => {
+          if (!this.realtimeConnected && !this.allowlistDenied) {
+            this.realtimeConnected = true;
+            this.emit();
+          }
+        });
 
-      es.addEventListener('auth_revoked', () => {
-        this.disconnectRealtime();
-        this.scheduleReconnect();
-      });
+        stream.addEventListener('cancel', () => {
+          this.allowlistDenied = true;
+          this.lastError = this.allowlistErrorMessage();
+          this.disconnectRealtime();
+          this.status = 'error';
+          this.emit();
+        });
 
-      es.onerror = () => {
-        this.realtimeConnected = false;
-        this.disconnectRealtime();
-        this.emit();
-        if (this.started && isNavigatorOnline()) {
-          this.scheduleReconnect();
-        }
+        stream.addEventListener('auth_revoked', () => {
+          this.disconnectRealtime();
+          void forceRefreshStaffIdToken(this.config.apiKey).then((fresh) => {
+            if (fresh && this.started) {
+              void this.connectRealtime();
+            } else if (this.started) {
+              this.authUser = getCurrentStaffUser();
+              this.status = 'auth_required';
+              this.emit();
+            }
+          });
+        });
+
+        stream.onerror = () => {
+          this.realtimeConnected = false;
+          this.disconnectRealtime();
+          this.emit();
+          if (this.started && isNavigatorOnline() && !this.allowlistDenied) {
+            this.scheduleReconnect();
+          }
+        };
       };
+
+      bindCommonLifecycle(ordersStream);
+      bindCommonLifecycle(testsStream);
+      bindCommonLifecycle(readyStream);
+
+      ordersStream.addEventListener('put', (evt) => {
+        void this.handleOrdersSse('put', (evt as MessageEvent).data);
+      });
+      ordersStream.addEventListener('patch', (evt) => {
+        void this.handleOrdersSse('patch', (evt as MessageEvent).data);
+      });
+
+      testsStream.addEventListener('put', (evt) => {
+        void this.handleOrderTestsSse('put', (evt as MessageEvent).data);
+      });
+      testsStream.addEventListener('patch', (evt) => {
+        void this.handleOrderTestsSse('patch', (evt as MessageEvent).data);
+      });
+
+      readyStream.addEventListener('put', (evt) => {
+        this.handleReadyBoardSse('put', (evt as MessageEvent).data);
+      });
+      readyStream.addEventListener('patch', (evt) => {
+        this.handleReadyBoardSse('patch', (evt as MessageEvent).data);
+      });
     } catch {
       this.realtimeConnected = false;
       this.scheduleReconnect();
     }
   }
 
-  protected disconnectRealtime(): void {
-    if (this.es) {
-      try {
-        this.es.close();
-      } catch {
-        // Ignore close errors
+  private disconnectRealtime(): void {
+    for (const stream of [this.ordersEs, this.testsEs, this.readyEs]) {
+      if (stream) {
+        try {
+          stream.close();
+        } catch {
+          // Ignore close errors
+        }
       }
-      this.es = null;
     }
+    this.ordersEs = null;
+    this.testsEs = null;
+    this.readyEs = null;
     this.realtimeConnected = false;
   }
 
@@ -887,13 +1293,16 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
     if (this.pullDebounceTimer !== null) return;
     this.pullDebounceTimer = window.setTimeout(() => {
       this.pullDebounceTimer = null;
-      if (this.started && isNavigatorOnline()) {
-        void this.pullLatest(this.activeWorkDate);
+      if (this.started && isNavigatorOnline() && this.authUser && !this.allowlistDenied) {
+        void this.pullLatest(this.activeWorkDate).then(() => {
+          this.lastSyncedAt = new Date().toISOString();
+          this.emit();
+        }).catch(() => undefined);
       }
     }, 250);
   }
 
-  private async handleFirebaseSse(
+  private async handleOrdersSse(
     eventType: 'put' | 'patch',
     rawPayload: string
   ): Promise<void> {
@@ -906,7 +1315,6 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       return;
     }
 
-    this.reconnectAttempt = 0;
     this.realtimeConnected = true;
     if (this.pendingOutboxCount === 0 && this.status !== 'syncing') {
       this.status = 'connected';
@@ -921,54 +1329,14 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
 
     const outboxItems = await db.sync_outbox.toArray();
     const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
-    const newlyCompletedOrders: Order[] = [];
 
-    if (path === '/') {
-      if (typeof data !== 'object') return;
-      const obj = data as Record<string, unknown>;
-      if (Object.keys(obj).some((k) => k.includes('/'))) {
+    if (path === '/' && typeof data === 'object') {
+      const map = data as Record<string, Record<string, unknown>>;
+      if (Object.keys(map).some((k) => k.includes('/'))) {
         this.scheduleDebouncedPull();
         return;
       }
-
-      const ordersMap = obj.orders as Record<string, Record<string, unknown>> | undefined;
-      const testsMap = obj.order_tests as
-        | Record<string, Record<string, unknown>>
-        | undefined;
-      const touchedOrderIds = new Set<string>();
-
-      await db.transaction('rw', db.orders, db.order_tests, async () => {
-        if (ordersMap && typeof ordersMap === 'object') {
-          for (const rawOrder of Object.values(ordersMap)) {
-            if (!rawOrder || typeof rawOrder !== 'object' || !rawOrder.id) continue;
-            await mergeLocalOrder(normalizeFirebaseOrder(rawOrder), pendingOutboxIds);
-          }
-        }
-        if (testsMap && typeof testsMap === 'object') {
-          for (const rawTest of Object.values(testsMap)) {
-            if (!rawTest || typeof rawTest !== 'object' || !rawTest.id) continue;
-            const ot = normalizeFirebaseOrderTest(rawTest);
-            await mergeLocalOrderTest(ot, pendingOutboxIds);
-            touchedOrderIds.add(ot.order_id);
-          }
-        }
-        for (const orderId of touchedOrderIds) {
-          const completed = await reconcileOrderCompletion(orderId);
-          if (completed) newlyCompletedOrders.push(completed);
-        }
-      });
-
-      for (const completed of newlyCompletedOrders) {
-        await this.pushRemoteOrderComplete(completed);
-      }
-      this.lastSyncedAt = new Date().toISOString();
-      this.emit();
-      return;
-    }
-
-    if (path === '/orders' && typeof data === 'object') {
-      const ordersMap = data as Record<string, Record<string, unknown>>;
-      for (const rawOrder of Object.values(ordersMap)) {
+      for (const rawOrder of Object.values(map)) {
         if (!rawOrder || typeof rawOrder !== 'object' || !rawOrder.id) continue;
         await mergeLocalOrder(normalizeFirebaseOrder(rawOrder), pendingOutboxIds);
       }
@@ -977,9 +1345,9 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       return;
     }
 
-    const orderMatch = path.match(/^\/orders\/([^/]+)$/);
-    if (orderMatch && typeof data === 'object') {
-      const orderId = decodeURIComponent(orderMatch[1]);
+    const itemMatch = path.match(/^\/([^/]+)$/);
+    if (itemMatch && typeof data === 'object') {
+      const orderId = decodeURIComponent(itemMatch[1]);
       const raw = data as Record<string, unknown>;
       if (eventType === 'put' && raw.id) {
         await mergeLocalOrder(normalizeFirebaseOrder(raw), pendingOutboxIds);
@@ -999,10 +1367,41 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       return;
     }
 
-    if (path === '/order_tests' && typeof data === 'object') {
-      const testsMap = data as Record<string, Record<string, unknown>>;
+    this.scheduleDebouncedPull();
+  }
+
+  private async handleOrderTestsSse(
+    eventType: 'put' | 'patch',
+    rawPayload: string
+  ): Promise<void> {
+    if (!this.started) return;
+
+    let parsed: { path?: string; data?: unknown };
+    try {
+      parsed = JSON.parse(rawPayload) as { path?: string; data?: unknown };
+    } catch {
+      return;
+    }
+
+    this.realtimeConnected = true;
+    const path = parsed.path ?? '/';
+    const data = parsed.data;
+    if (data === null || data === undefined) {
+      this.emit();
+      return;
+    }
+
+    const outboxItems = await db.sync_outbox.toArray();
+    const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
+
+    if (path === '/' && typeof data === 'object') {
+      const map = data as Record<string, Record<string, unknown>>;
+      if (Object.keys(map).some((k) => k.includes('/'))) {
+        this.scheduleDebouncedPull();
+        return;
+      }
       const touchedOrderIds = new Set<string>();
-      for (const rawTest of Object.values(testsMap)) {
+      for (const rawTest of Object.values(map)) {
         if (!rawTest || typeof rawTest !== 'object' || !rawTest.id) continue;
         const ot = normalizeFirebaseOrderTest(rawTest);
         await mergeLocalOrderTest(ot, pendingOutboxIds);
@@ -1017,9 +1416,9 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       return;
     }
 
-    const testMatch = path.match(/^\/order_tests\/([^/]+)$/);
-    if (testMatch && typeof data === 'object') {
-      const testId = decodeURIComponent(testMatch[1]);
+    const itemMatch = path.match(/^\/([^/]+)$/);
+    if (itemMatch && typeof data === 'object') {
+      const testId = decodeURIComponent(itemMatch[1]);
       const raw = data as Record<string, unknown>;
       let orderId: string | null = null;
 
@@ -1047,8 +1446,76 @@ export class FirebaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
       return;
     }
 
-    // Deeper field updates (e.g. /orders/<id>/status)
     this.scheduleDebouncedPull();
+  }
+
+  private handleReadyBoardSse(
+    eventType: 'put' | 'patch',
+    rawPayload: string
+  ): void {
+    if (!this.started) return;
+
+    let parsed: { path?: string; data?: unknown };
+    try {
+      parsed = JSON.parse(rawPayload) as { path?: string; data?: unknown };
+    } catch {
+      return;
+    }
+
+    const path = parsed.path ?? '/';
+    const data = parsed.data;
+
+    if (path === '/') {
+      if (eventType === 'put') {
+        this.applyFullReadyBoardSnapshot(
+          (data as Record<string, { status?: unknown; updated_at?: unknown }> | null) ??
+            null
+        );
+      } else if (data && typeof data === 'object') {
+        for (const [key, val] of Object.entries(data as Record<string, unknown>)) {
+          const labNum = parseReadyBoardKey(key);
+          if (labNum === null) continue;
+          if (!val) {
+            this.readyBoardMap.delete(labNum);
+          } else if (
+            typeof val === 'object' &&
+            (val as { status?: unknown }).status === 'READY' &&
+            typeof (val as { updated_at?: unknown }).updated_at === 'string'
+          ) {
+            this.readyBoardMap.set(labNum, {
+              lab_number: labNum,
+              status: 'READY',
+              updated_at: (val as { updated_at: string }).updated_at
+            });
+          }
+        }
+      }
+      this.lastSyncedAt = new Date().toISOString();
+      this.emit();
+      return;
+    }
+
+    const keyMatch = path.match(/^\/([^/]+)$/);
+    if (keyMatch) {
+      const labNum = parseReadyBoardKey(decodeURIComponent(keyMatch[1]));
+      if (labNum === null) return;
+      if (data === null) {
+        this.readyBoardMap.delete(labNum);
+      } else if (
+        data &&
+        typeof data === 'object' &&
+        (data as { status?: unknown }).status === 'READY' &&
+        typeof (data as { updated_at?: unknown }).updated_at === 'string'
+      ) {
+        this.readyBoardMap.set(labNum, {
+          lab_number: labNum,
+          status: 'READY',
+          updated_at: (data as { updated_at: string }).updated_at
+        });
+      }
+      this.lastSyncedAt = new Date().toISOString();
+      this.emit();
+    }
   }
 }
 
@@ -1056,10 +1523,14 @@ export async function testFirebaseConnection(
   config: FirebaseSyncConfig
 ): Promise<{ ok: boolean; error?: string }> {
   const cleanUrl = config.databaseUrl.trim().replace(/\/+$/, '');
+  const cleanKey = config.apiKey.trim();
   const labKey = sanitizeFirebaseKey(config.labId || 'default');
 
-  if (!cleanUrl) {
-    return { ok: false, error: 'Firebase Database URL is required.' };
+  if (!cleanKey || !cleanUrl) {
+    return {
+      ok: false,
+      error: 'Firebase Web API Key and Realtime Database URL are required.'
+    };
   }
   if (
     !/^https:\/\//i.test(cleanUrl) &&
@@ -1067,37 +1538,62 @@ export async function testFirebaseConnection(
   ) {
     return {
       ok: false,
-      error: 'Firebase Database URL must start with https:// (e.g. https://your-project-default-rtdb.firebaseio.com).'
+      error:
+        'Firebase Database URL must start with https:// (e.g. https://your-project-default-rtdb.europe-west1.firebasedatabase.app).'
     };
   }
 
   try {
-    const checkUrl = `${cleanUrl}/labs/${encodeURIComponent(labKey)}/_meta/last_check.json`;
-    const res = await fetch(checkUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(new Date().toISOString())
-    });
+    const token = await getValidStaffIdToken(cleanKey);
+    if (!token) {
+      // Verify endpoint is reachable and properly locked down (401 expected without auth)
+      const anonRes = await fetch(
+        `${cleanUrl}/labs/${encodeURIComponent(labKey)}/ready_board.json?shallow=true`
+      );
+      if (anonRes.status === 401 || anonRes.status === 403) {
+        return { ok: true };
+      }
+      if (anonRes.status === 404) {
+        return {
+          ok: false,
+          error: 'HTTP 404: Database URL not found. Check your Firebase Realtime Database URL.'
+        };
+      }
+      if (anonRes.ok) {
+        return {
+          ok: false,
+          error:
+            'Security warning: Database accepted an unauthenticated request! Publish firebase/database.rules.json immediately.'
+        };
+      }
+      return { ok: false, error: `HTTP ${anonRes.status}: ${anonRes.statusText}` };
+    }
 
-    if (res.ok) {
+    const authedRes = await fetch(
+      `${cleanUrl}/labs/${encodeURIComponent(
+        labKey
+      )}/ready_board.json?shallow=true&auth=${encodeURIComponent(token)}`
+    );
+    if (authedRes.ok) {
       return { ok: true };
     }
-    if (res.status === 401 || res.status === 403) {
+    if (authedRes.status === 401 || authedRes.status === 403) {
+      const uid = getCurrentStaffUser()?.uid ?? 'unknown';
       return {
         ok: false,
-        error: `HTTP ${res.status}: Permission denied. Paste firebase/database.rules.json into Firebase Console -> Realtime Database -> Rules.`
+        error: `Access denied (401): Signed-in UID "${uid}" is not listed under /allowed_staff/${labKey} in Firebase Console.`
       };
     }
-    if (res.status === 404) {
+    if (authedRes.status === 404) {
       return {
         ok: false,
         error: 'HTTP 404: Database URL not found. Check your Firebase Realtime Database URL.'
       };
     }
-    const txt = await res.text().catch(() => res.statusText);
+    const txt = await authedRes.text().catch(() => authedRes.statusText);
     return {
       ok: false,
-      error: `HTTP ${res.status}: ${txt.slice(0, 120)}`
+      error: `HTTP ${authedRes.status}: ${txt.slice(0, 120)}`
     };
   } catch (err) {
     return {
@@ -1107,764 +1603,9 @@ export async function testFirebaseConnection(
   }
 }
 
-// ==================== LOCAL WI-FI HOTSPOT SYNC ADAPTER ====================
-
-/**
- * Zero-internet Local Wi-Fi Hotspot sync adapter backed by `server/local-sync-server.mjs`.
- */
-export class LocalHotspotSyncAdapter extends OutboxSyncAdapterBase {
-  readonly mode = 'hotspot' as const;
-
-  private serverUrl: string;
-  private labId: string;
-  private es: EventSource | null = null;
-
-  constructor(config: LocalHotspotSyncConfig) {
-    super();
-    this.serverUrl = config.serverUrl.trim().replace(/\/+$/, '');
-    this.labId = config.labId.trim() || 'default';
-  }
-
-  protected override get pollIntervalMs(): number {
-    return 15_000;
-  }
-
-  protected async pushOutboxItem(item: SyncOutboxItem): Promise<void> {
-    const record = JSON.parse(item.payload) as Record<string, unknown>;
-    const res = await fetch(`${this.serverUrl}/api/sync/push`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        labId: this.labId,
-        entity: item.entity,
-        record
-      })
-    });
-
-    if (!res.ok) {
-      const txt = await res.text().catch(() => res.statusText);
-      throw new Error(`Hotspot push (${res.status}): ${txt}`);
-    }
-
-    const body = (await res.json().catch(() => null)) as {
-      completedOrder?: Order;
-    } | null;
-    if (body?.completedOrder) {
-      await mergeLocalOrder(body.completedOrder);
-    }
-  }
-
-  async pullLatest(workDate: string = getLocalWorkDate()): Promise<void> {
-    if (!isNavigatorOnline()) return;
-
-    const url = `${this.serverUrl}/api/sync/pull?labId=${encodeURIComponent(
-      this.labId
-    )}&workDate=${encodeURIComponent(workDate)}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Hotspot pull failed (${res.status})`);
-    }
-
-    const data = (await res.json()) as {
-      orders?: Order[];
-      order_tests?: OrderTest[];
-      tests_catalog?: TestCatalogItem[];
-    };
-
-    const outboxItems = await db.sync_outbox.toArray();
-    const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
-
-    await db.transaction(
-      'rw',
-      db.orders,
-      db.order_tests,
-      db.tests_catalog,
-      async () => {
-        for (const cat of data.tests_catalog ?? []) {
-          if (pendingOutboxIds.has(`catalog:${cat.id}`)) continue;
-          await db.tests_catalog.put(cat);
-        }
-
-        for (const order of data.orders ?? []) {
-          await mergeLocalOrder(order, pendingOutboxIds);
-        }
-
-        const touchedOrderIds = new Set<string>();
-        for (const ot of data.order_tests ?? []) {
-          await mergeLocalOrderTest(ot, pendingOutboxIds);
-          touchedOrderIds.add(ot.order_id);
-        }
-
-        for (const orderId of touchedOrderIds) {
-          await reconcileOrderCompletion(orderId);
-        }
-      }
-    );
-  }
-
-  protected connectRealtime(): void {
-    if (!this.started || !isNavigatorOnline() || typeof EventSource === 'undefined') {
-      return;
-    }
-    if (
-      this.es &&
-      (this.es.readyState === EventSource.OPEN ||
-        this.es.readyState === EventSource.CONNECTING)
-    ) {
-      return;
-    }
-
-    try {
-      const sseUrl = `${this.serverUrl}/api/sync/events?labId=${encodeURIComponent(
-        this.labId
-      )}`;
-      const es = new EventSource(sseUrl);
-      this.es = es;
-
-      es.addEventListener('ready', () => {
-        if (!this.started) {
-          es.close();
-          return;
-        }
-        this.reconnectAttempt = 0;
-        this.realtimeConnected = true;
-        if (this.pendingOutboxCount === 0) {
-          this.status = 'connected';
-        }
-        this.emit();
-      });
-
-      es.addEventListener('upsert', (evt) => {
-        void this.handleUpsertEvent((evt as MessageEvent).data);
-      });
-
-      es.onerror = () => {
-        this.realtimeConnected = false;
-        this.disconnectRealtime();
-        this.emit();
-        if (this.started && isNavigatorOnline()) {
-          this.scheduleReconnect();
-        }
-      };
-    } catch {
-      this.realtimeConnected = false;
-      this.scheduleReconnect();
-    }
-  }
-
-  protected disconnectRealtime(): void {
-    if (this.es) {
-      try {
-        this.es.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.es = null;
-    }
-    this.realtimeConnected = false;
-  }
-
-  private async handleUpsertEvent(rawData: string): Promise<void> {
-    let msg: {
-      entity?: SyncOutboxEntity;
-      record?: Order | OrderTest | TestCatalogItem;
-      completedOrder?: Order;
-    };
-    try {
-      msg = JSON.parse(rawData);
-    } catch {
-      return;
-    }
-
-    const outboxItems = await db.sync_outbox.toArray();
-    const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
-
-    if (msg.entity === 'order' && msg.record) {
-      await mergeLocalOrder(msg.record as Order, pendingOutboxIds);
-    } else if (msg.entity === 'order_test' && msg.record) {
-      const ot = msg.record as OrderTest;
-      await mergeLocalOrderTest(ot, pendingOutboxIds);
-      await reconcileOrderCompletion(ot.order_id);
-    } else if (msg.entity === 'catalog' && msg.record) {
-      const cat = msg.record as TestCatalogItem;
-      if (!pendingOutboxIds.has(`catalog:${cat.id}`)) {
-        await db.tests_catalog.put(cat);
-      }
-    }
-
-    if (msg.completedOrder) {
-      await mergeLocalOrder(msg.completedOrder, pendingOutboxIds);
-    }
-
-    this.lastSyncedAt = new Date().toISOString();
-    this.emit();
-  }
-}
-
-export async function testLocalHotspotConnection(
-  config: LocalHotspotSyncConfig
-): Promise<{ ok: boolean; error?: string }> {
-  const cleanUrl = config.serverUrl.trim().replace(/\/+$/, '');
-  if (!cleanUrl) {
-    return { ok: false, error: 'Local Sync Server URL is required.' };
-  }
-
-  const isHttpsPage =
-    typeof window !== 'undefined' && window.location.protocol === 'https:';
-  const isPlainHttpRemote =
-    /^http:\/\//i.test(cleanUrl) &&
-    !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanUrl);
-
-  if (isHttpsPage && isPlainHttpRemote) {
-    return {
-      ok: false,
-      error: `Browsers block HTTPS sites from calling plain HTTP LAN servers (${cleanUrl}). Open ${cleanUrl} directly on your phones over the Wi-Fi hotspot instead.`
-    };
-  }
-
-  try {
-    const res = await fetch(`${cleanUrl}/api/sync/health`);
-    if (!res.ok) {
-      return { ok: false, error: `HTTP ${res.status}: ${res.statusText}` };
-    }
-    const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-    if (!data?.ok) {
-      return { ok: false, error: 'Unexpected response from local sync server.' };
-    }
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Cannot reach local sync server'
-    };
-  }
-}
-
-// ==================== SUPABASE REALTIME ADAPTER ====================
-
-interface RemoteOrderRow {
-  id: string;
-  lab_id: string;
-  work_date: string;
-  lab_number: number;
-  patient_name: string;
-  age?: string | null;
-  sex?: string | null;
-  receipt_no?: string | null;
-  total_paid: number;
-  is_exempt: boolean;
-  status: OrderStatus;
-  created_at: string;
-  ready_at?: string | null;
-  delivered_at?: string | null;
-}
-
-interface RemoteOrderTestRow {
-  id: string;
-  lab_id: string;
-  order_id: string;
-  test_id: string;
-  section: OrderTest['section'];
-  result_value: string;
-  flag: OrderTest['flag'];
-  status: OrderTest['status'];
-  completed_by?: string | null;
-  completed_at?: string | null;
-}
-
-interface RemoteCatalogRow {
-  id: string;
-  lab_id: string;
-  name_en: string;
-  name_ar: string;
-  section: TestCatalogItem['section'];
-  price_sdg: number;
-  active: boolean;
-  result_type: TestCatalogItem['result_type'];
-  panel_mode?: TestCatalogItem['panel_mode'] | null;
-  sub_fields?: string[] | null;
-  options?: string[] | null;
-  ref_min?: number | null;
-  ref_max?: number | null;
-  ref_min_f?: number | null;
-  ref_max_f?: number | null;
-  unit?: string | null;
-}
-
-function mapRemoteOrderToLocal(row: RemoteOrderRow): Order {
-  return {
-    id: row.id,
-    work_date: row.work_date,
-    lab_number: Number(row.lab_number),
-    patient_name: row.patient_name,
-    age: row.age ?? undefined,
-    sex: (row.sex === 'M' || row.sex === 'F' ? row.sex : '') as Order['sex'],
-    receipt_no: row.receipt_no ?? undefined,
-    total_paid: Number(row.total_paid) || 0,
-    is_exempt: Boolean(row.is_exempt),
-    status: row.status,
-    created_at: row.created_at,
-    ready_at: row.ready_at ?? null,
-    delivered_at: row.delivered_at ?? null,
-    synced: true
-  };
-}
-
-function mapRemoteOrderTestToLocal(row: RemoteOrderTestRow): OrderTest {
-  return {
-    id: row.id,
-    order_id: row.order_id,
-    test_id: row.test_id,
-    section: row.section,
-    result_value: row.result_value ?? '',
-    flag: row.flag ?? '',
-    status: row.status,
-    completed_by: row.completed_by ?? null,
-    completed_at: row.completed_at ?? null
-  };
-}
-
-function mapRemoteCatalogToLocal(row: RemoteCatalogRow): TestCatalogItem {
-  return {
-    id: row.id,
-    name_en: row.name_en,
-    name_ar: row.name_ar,
-    section: row.section,
-    price_sdg: Number(row.price_sdg) || 0,
-    active: Boolean(row.active),
-    result_type: row.result_type,
-    panel_mode: row.panel_mode ?? undefined,
-    sub_fields: Array.isArray(row.sub_fields) ? row.sub_fields : undefined,
-    options: Array.isArray(row.options) ? row.options : undefined,
-    ref_min: row.ref_min ?? undefined,
-    ref_max: row.ref_max ?? undefined,
-    ref_min_f: row.ref_min_f ?? undefined,
-    ref_max_f: row.ref_max_f ?? undefined,
-    unit: row.unit ?? undefined
-  };
-}
-
-/**
- * Offline-First Supabase PostgREST + Realtime WebSocket Sync Adapter.
- * Zero external SDK dependencies: uses native fetch + WebSocket (Phoenix v1 protocol).
- */
-export class SupabaseRealtimeSyncAdapter extends OutboxSyncAdapterBase {
-  readonly mode = 'supabase' as const;
-
-  private config: SupabaseSyncConfig;
-  private ws: WebSocket | null = null;
-  private wsRefCounter = 1;
-  private heartbeatTimer: number | null = null;
-
-  constructor(config: SupabaseSyncConfig) {
-    super();
-    this.config = {
-      provider: 'supabase',
-      url: config.url.trim().replace(/\/+$/, ''),
-      anonKey: config.anonKey.trim(),
-      labId: config.labId.trim() || 'default'
-    };
-  }
-
-  private restHeaders(extra?: Record<string, string>): HeadersInit {
-    return {
-      apikey: this.config.anonKey,
-      Authorization: `Bearer ${this.config.anonKey}`,
-      'Content-Type': 'application/json',
-      ...extra
-    };
-  }
-
-  protected async pushOutboxItem(item: SyncOutboxItem): Promise<void> {
-    if (item.entity === 'order') {
-      const order = JSON.parse(item.payload) as Order;
-      const body = {
-        id: order.id,
-        lab_id: this.config.labId,
-        work_date: order.work_date,
-        lab_number: order.lab_number,
-        patient_name: order.patient_name,
-        age: order.age ?? null,
-        sex: order.sex,
-        receipt_no: order.receipt_no ?? null,
-        total_paid: order.total_paid,
-        is_exempt: order.is_exempt,
-        status: order.status,
-        created_at: order.created_at,
-        ready_at: order.ready_at ?? null,
-        delivered_at: order.delivered_at ?? null
-      };
-      await this.postgrestUpsert('orders', 'id', body);
-      return;
-    }
-
-    if (item.entity === 'order_test') {
-      const ot = JSON.parse(item.payload) as OrderTest;
-      const body = {
-        id: ot.id,
-        lab_id: this.config.labId,
-        order_id: ot.order_id,
-        test_id: ot.test_id,
-        section: ot.section,
-        result_value: ot.result_value,
-        flag: ot.flag,
-        status: ot.status,
-        completed_by: ot.completed_by ?? null,
-        completed_at: ot.completed_at ?? null
-      };
-      await this.postgrestUpsert('order_tests', 'id', body);
-      return;
-    }
-
-    if (item.entity === 'catalog') {
-      const cat = JSON.parse(item.payload) as TestCatalogItem;
-      const body = {
-        lab_id: this.config.labId,
-        id: cat.id,
-        name_en: cat.name_en,
-        name_ar: cat.name_ar,
-        section: cat.section,
-        price_sdg: cat.price_sdg,
-        active: cat.active,
-        result_type: cat.result_type,
-        panel_mode: cat.panel_mode ?? null,
-        sub_fields: cat.sub_fields ?? null,
-        options: cat.options ?? null,
-        ref_min: cat.ref_min ?? null,
-        ref_max: cat.ref_max ?? null,
-        ref_min_f: cat.ref_min_f ?? null,
-        ref_max_f: cat.ref_max_f ?? null,
-        unit: cat.unit ?? null
-      };
-      await this.postgrestUpsert('tests_catalog', 'lab_id,id', body);
-    }
-  }
-
-  private async postgrestUpsert(
-    table: string,
-    onConflict: string,
-    payload: Record<string, unknown>
-  ): Promise<void> {
-    const endpoint = `${this.config.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(
-      onConflict
-    )}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: this.restHeaders({
-        Prefer: 'resolution=merge-duplicates,return=minimal'
-      }),
-      body: JSON.stringify(payload)
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Supabase ${table} upsert (${res.status}): ${errText}`);
-    }
-  }
-
-  async pullLatest(workDate: string = getLocalWorkDate()): Promise<void> {
-    if (!isNavigatorOnline()) return;
-
-    const labFilter = encodeURIComponent(this.config.labId);
-    const dateFilter = encodeURIComponent(workDate);
-
-    const [ordersRes, catalogRes] = await Promise.all([
-      fetch(
-        `${this.config.url}/rest/v1/orders?lab_id=eq.${labFilter}&work_date=eq.${dateFilter}&order=lab_number.asc`,
-        { headers: this.restHeaders() }
-      ),
-      fetch(
-        `${this.config.url}/rest/v1/tests_catalog?lab_id=eq.${labFilter}`,
-        { headers: this.restHeaders() }
-      )
-    ]);
-
-    if (!ordersRes.ok) {
-      throw new Error(`Failed to pull orders (${ordersRes.status})`);
-    }
-
-    const remoteOrders = (await ordersRes.json()) as RemoteOrderRow[];
-
-    let remoteOrderTests: RemoteOrderTestRow[] = [];
-    if (remoteOrders.length > 0) {
-      const orderIds = remoteOrders.map((o) => o.id).join(',');
-      const testsRes = await fetch(
-        `${this.config.url}/rest/v1/order_tests?lab_id=eq.${labFilter}&order_id=in.(${orderIds})`,
-        { headers: this.restHeaders() }
-      );
-      if (testsRes.ok) {
-        remoteOrderTests = (await testsRes.json()) as RemoteOrderTestRow[];
-      }
-    }
-
-    const remoteCatalog = catalogRes.ok
-      ? ((await catalogRes.json()) as RemoteCatalogRow[])
-      : [];
-
-    const outboxItems = await db.sync_outbox.toArray();
-    const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
-
-    await db.transaction(
-      'rw',
-      db.orders,
-      db.order_tests,
-      db.tests_catalog,
-      async () => {
-        for (const row of remoteCatalog) {
-          if (pendingOutboxIds.has(`catalog:${row.id}`)) continue;
-          await db.tests_catalog.put(mapRemoteCatalogToLocal(row));
-        }
-
-        for (const row of remoteOrders) {
-          await mergeLocalOrder(mapRemoteOrderToLocal(row), pendingOutboxIds);
-        }
-
-        for (const row of remoteOrderTests) {
-          await mergeLocalOrderTest(mapRemoteOrderTestToLocal(row), pendingOutboxIds);
-        }
-
-        const touchedOrderIds = Array.from(
-          new Set(remoteOrderTests.map((t) => t.order_id))
-        );
-        for (const orderId of touchedOrderIds) {
-          await reconcileOrderCompletion(orderId);
-        }
-      }
-    );
-  }
-
-  protected connectRealtime(): void {
-    if (!this.started || !isNavigatorOnline()) return;
-    if (
-      this.ws &&
-      (this.ws.readyState === WebSocket.OPEN ||
-        this.ws.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
-    }
-
-    try {
-      const wsBase = this.config.url
-        .replace(/^https:\/\//i, 'wss://')
-        .replace(/^http:\/\//i, 'ws://');
-      const wsUrl = `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(
-        this.config.anonKey
-      )}&vsn=1.0.0`;
-
-      const socket = new WebSocket(wsUrl);
-      this.ws = socket;
-
-      socket.onopen = () => {
-        if (!this.started) {
-          socket.close();
-          return;
-        }
-        this.reconnectAttempt = 0;
-        this.joinRealtimeChannel(socket);
-        this.startHeartbeat(socket);
-      };
-
-      socket.onmessage = (event) => {
-        void this.handleRealtimeMessage(String(event.data));
-      };
-
-      socket.onerror = () => {
-        this.realtimeConnected = false;
-        this.emit();
-      };
-
-      socket.onclose = () => {
-        this.realtimeConnected = false;
-        this.stopHeartbeat();
-        this.ws = null;
-        this.emit();
-        if (this.started && isNavigatorOnline()) {
-          this.scheduleReconnect();
-        }
-      };
-    } catch {
-      this.realtimeConnected = false;
-      this.scheduleReconnect();
-    }
-  }
-
-  private joinRealtimeChannel(socket: WebSocket): void {
-    const topic = `realtime:labflow_${this.config.labId}`;
-    const labFilter = `lab_id=eq.${this.config.labId}`;
-
-    const joinPayload = {
-      topic,
-      event: 'phx_join',
-      payload: {
-        config: {
-          broadcast: { self: false },
-          presence: { key: '' },
-          postgres_changes: [
-            { event: '*', schema: 'public', table: 'orders', filter: labFilter },
-            { event: '*', schema: 'public', table: 'order_tests', filter: labFilter },
-            { event: '*', schema: 'public', table: 'tests_catalog', filter: labFilter }
-          ]
-        },
-        access_token: this.config.anonKey
-      },
-      ref: String(this.wsRefCounter++)
-    };
-
-    socket.send(JSON.stringify(joinPayload));
-  }
-
-  private startHeartbeat(socket: WebSocket): void {
-    this.stopHeartbeat();
-    this.heartbeatTimer = window.setInterval(() => {
-      if (socket.readyState !== WebSocket.OPEN) return;
-      socket.send(
-        JSON.stringify({
-          topic: 'phoenix',
-          event: 'heartbeat',
-          payload: {},
-          ref: String(this.wsRefCounter++)
-        })
-      );
-    }, 25_000);
-  }
-
-  private stopHeartbeat(): void {
-    if (this.heartbeatTimer !== null) {
-      window.clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
-  }
-
-  protected disconnectRealtime(): void {
-    this.stopHeartbeat();
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.ws = null;
-    }
-    this.realtimeConnected = false;
-  }
-
-  private async handleRealtimeMessage(raw: string): Promise<void> {
-    let msg: {
-      event?: string;
-      payload?: {
-        status?: string;
-        data?: {
-          table?: string;
-          type?: string;
-          record?: Record<string, unknown>;
-        };
-      };
-    };
-
-    try {
-      msg = JSON.parse(raw);
-    } catch {
-      return;
-    }
-
-    if (msg.event === 'phx_reply' && msg.payload?.status === 'ok') {
-      if (!this.realtimeConnected) {
-        this.realtimeConnected = true;
-        if (this.pendingOutboxCount === 0) {
-          this.status = 'connected';
-        }
-        this.emit();
-      }
-      return;
-    }
-
-    if (msg.event !== 'postgres_changes' || !msg.payload?.data) return;
-
-    const { table, type, record } = msg.payload.data;
-    if (!record || (type !== 'INSERT' && type !== 'UPDATE')) return;
-
-    const outboxItems = await db.sync_outbox.toArray();
-    const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
-
-    if (table === 'orders') {
-      const remoteOrder = record as unknown as RemoteOrderRow;
-      if (remoteOrder.lab_id !== this.config.labId) return;
-      await mergeLocalOrder(mapRemoteOrderToLocal(remoteOrder), pendingOutboxIds);
-      this.lastSyncedAt = new Date().toISOString();
-      this.emit();
-      return;
-    }
-
-    if (table === 'order_tests') {
-      const remoteTest = record as unknown as RemoteOrderTestRow;
-      if (remoteTest.lab_id !== this.config.labId) return;
-      await mergeLocalOrderTest(mapRemoteOrderTestToLocal(remoteTest), pendingOutboxIds);
-      await reconcileOrderCompletion(remoteTest.order_id);
-      this.lastSyncedAt = new Date().toISOString();
-      this.emit();
-      return;
-    }
-
-    if (table === 'tests_catalog') {
-      const remoteCat = record as unknown as RemoteCatalogRow;
-      if (remoteCat.lab_id !== this.config.labId) return;
-      if (!pendingOutboxIds.has(`catalog:${remoteCat.id}`)) {
-        await db.tests_catalog.put(mapRemoteCatalogToLocal(remoteCat));
-      }
-      this.lastSyncedAt = new Date().toISOString();
-      this.emit();
-    }
-  }
-}
-
-/**
- * Verifies Supabase URL + Anon Key + schema availability before saving config.
- */
-export async function testSupabaseConnection(
-  config: SupabaseSyncConfig
-): Promise<{ ok: boolean; error?: string }> {
-  const cleanUrl = config.url.trim().replace(/\/+$/, '');
-  const cleanKey = config.anonKey.trim();
-  if (!cleanUrl || !cleanKey) {
-    return { ok: false, error: 'URL and Anon Key are required.' };
-  }
-
-  try {
-    const res = await fetch(`${cleanUrl}/rest/v1/orders?select=id&limit=1`, {
-      headers: {
-        apikey: cleanKey,
-        Authorization: `Bearer ${cleanKey}`
-      }
-    });
-    if (res.ok) {
-      return { ok: true };
-    }
-    const text = await res.text().catch(() => res.statusText);
-    return {
-      ok: false,
-      error: `HTTP ${res.status}: ${text.slice(0, 120)}`
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Network error'
-    };
-  }
-}
-
-function createAdapter(config: SyncConfig | null): SyncAdapter {
-  if (!config) return new LocalOnlySyncAdapter();
-  if (config.provider === 'firebase') return new FirebaseRealtimeSyncAdapter(config);
-  if (config.provider === 'hotspot') return new LocalHotspotSyncAdapter(config);
-  return new SupabaseRealtimeSyncAdapter(config);
-}
-
-/**
- * Runtime-switchable proxy so repositories always import `syncAdapter` directly
- * while Settings can connect/disconnect Firebase, Local Hotspot, or Supabase at any time.
- */
 class DynamicSyncManager implements SyncAdapter {
-  private active: SyncAdapter = new LocalOnlySyncAdapter();
+  private dataMinimization = false;
+  private active: SyncAdapter = new LocalOnlySyncAdapter(false);
   private unsubscribeActive: (() => void) | null = null;
   private listeners = new Set<SyncStatusListener>();
 
@@ -1892,14 +1633,25 @@ class DynamicSyncManager implements SyncAdapter {
     this.listeners.forEach((fn) => fn(snap));
   }
 
-  async configure(config: SyncConfig | null): Promise<void> {
+  setDataMinimization(enabled: boolean): void {
+    this.dataMinimization = enabled;
+    this.active.setDataMinimization(enabled);
+  }
+
+  async configure(
+    config: SyncConfig | null,
+    dataMinimization: boolean = this.dataMinimization
+  ): Promise<void> {
+    this.dataMinimization = dataMinimization;
     if (this.unsubscribeActive) {
       this.unsubscribeActive();
       this.unsubscribeActive = null;
     }
     this.active.stop();
 
-    this.active = createAdapter(config);
+    this.active = config
+      ? new FirebaseSyncAdapter(config, this.dataMinimization)
+      : new LocalOnlySyncAdapter(this.dataMinimization);
 
     this.unsubscribeActive = this.active.subscribe((snap) => {
       this.notifyListeners(snap);

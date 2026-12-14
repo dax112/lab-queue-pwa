@@ -36,8 +36,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
-        skipWaiting: true,
-        navigateFallbackDenylist: [/^\/api\//]
+        skipWaiting: true
       }
     })
   ]

@@ -156,28 +156,21 @@ export interface Translations {
   labNamePlaceholder: string;
   labNameSaveBtn: string;
 
-  // Cloud Sync (Milestone 4)
+  // Cloud Sync & Staff Auth (Firebase)
   syncTitle: string;
   syncDesc: string;
-  syncTabFirebase: string;
-  syncTabHotspot: string;
-  syncTabSupabase: string;
   syncSudanReadyBadge: string;
+  syncApiKeyLabel: string;
   syncFirebaseUrlLabel: string;
   syncFirebaseHint: string;
-  syncHotspotUrlLabel: string;
-  syncHotspotHint: string;
-  syncHotspotHttpsNotice: string;
+  syncLabIdLabel: string;
   syncStatusLocal: string;
-  syncStatusHotspot: string;
+  syncStatusAuthRequired: string;
   syncStatusConnected: string;
   syncStatusSyncing: string;
   syncStatusOffline: string;
   syncStatusError: string;
   syncQueuedSuffix: string;
-  syncUrlLabel: string;
-  syncKeyLabel: string;
-  syncLabIdLabel: string;
   syncConnectBtn: string;
   syncTestingBtn: string;
   syncNowBtn: string;
@@ -186,6 +179,20 @@ export interface Translations {
   syncRealtimeLive: string;
   syncRealtimePolling: string;
   syncPendingQueueLabel: string;
+  staffAuthTitle: string;
+  staffAuthDesc: string;
+  staffEmailLabel: string;
+  staffPasswordLabel: string;
+  staffSignInBtn: string;
+  staffSigningInBtn: string;
+  staffSignOutBtn: string;
+  staffSignedInAs: string;
+  staffUidLabel: string;
+  staffCopyUidBtn: string;
+  staffCopiedUidBtn: string;
+  staffAllowlistHint: string;
+  dataMinimizationLabel: string;
+  dataMinimizationDesc: string;
 
   // Shift Summary & CSV Export (Milestone 3)
   shiftSummaryTitle: string;
@@ -366,9 +373,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     pinDrawerTab: 'PIN & Lab',
     shiftDrawerTab: 'Shift & CSV',
     catalogDrawerTab: 'Catalog',
-    pinSettingsTitle: '4-Digit Staff PIN Lock',
+    pinSettingsTitle: '4-Digit Quick Screen Lock (Convenience Only)',
     pinSettingsDesc:
-      'Protects Collection & Bench screens when leaving a tablet on the Ready Board or handing over shifts.',
+      'Local screen-lock convenience when leaving a phone on the Ready Board. Cloud security is enforced separately via Staff Login & Firebase UID Allowlist.',
     pinStatusEnabled: 'PIN Lock Active',
     pinStatusDisabled: 'PIN Lock Off',
     pinInputLabel: 'Set / Change 4-Digit PIN',
@@ -380,39 +387,47 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     labNamePlaceholder: 'e.g. Umdawnban Teaching Hospital Lab',
     labNameSaveBtn: 'Save Header',
 
-    syncTitle: 'Multi-Device Sync',
+    syncTitle: 'Multi-Device Sync (Firebase Auth + RTDB)',
     syncDesc:
-      'Optional multi-phone sync across reception, benches & Ready Board. Works 100% offline with automatic retry.',
-    syncTabFirebase: 'Firebase Cloud',
-    syncTabHotspot: 'Local Wi-Fi',
-    syncTabSupabase: 'Supabase',
-    syncSudanReadyBadge: 'Sudan Ready',
+      'Locked-down hospital cloud sync. Only staff UIDs allowlisted in /allowed_staff can sync. Works 100% offline via IndexedDB queue.',
+    syncSudanReadyBadge: 'UID Allowlisted',
+    syncApiKeyLabel: 'Firebase Web API Key (Public Config)',
     syncFirebaseUrlLabel: 'Firebase Realtime Database URL',
     syncFirebaseHint:
-      'Free HTTPS cloud sync — works directly from Sudan without VPN. Paste firebase/database.rules.json in Firebase Rules.',
-    syncHotspotUrlLabel: 'Local Hotspot Server URL',
-    syncHotspotHint:
-      'Run "npm run sync-server" on one laptop over a Wi-Fi hotspot for zero-internet LAN sync.',
-    syncHotspotHttpsNotice:
-      'You are viewing the HTTPS site. Browsers block HTTPS → HTTP LAN requests — open http://<laptop-ip>:8787 directly on phones to use Local Wi-Fi sync.',
+      'Protected by firebase/database.rules.json (/allowed_staff UID allowlist) and isolated /ready_board node.',
+    syncLabIdLabel: 'Lab Room / Branch ID',
     syncStatusLocal: 'Offline-First',
-    syncStatusHotspot: 'Local Wi-Fi Live',
+    syncStatusAuthRequired: 'Staff Login',
     syncStatusConnected: 'Synced',
     syncStatusSyncing: 'Syncing...',
     syncStatusOffline: 'Offline',
     syncStatusError: 'Sync Retry',
     syncQueuedSuffix: 'queued',
-    syncUrlLabel: 'Supabase Project URL',
-    syncKeyLabel: 'Supabase Anon Key',
-    syncLabIdLabel: 'Lab Room / Branch ID',
-    syncConnectBtn: 'Test & Connect',
-    syncTestingBtn: 'Testing...',
+    syncConnectBtn: 'Save & Verify Config',
+    syncTestingBtn: 'Verifying...',
     syncNowBtn: 'Sync Now',
     syncDisconnectBtn: 'Use Local Only',
     syncLastSyncedLabel: 'Last sync',
     syncRealtimeLive: 'Realtime Live',
     syncRealtimePolling: 'Auto-Retry Mode',
     syncPendingQueueLabel: 'Pending uploads',
+    staffAuthTitle: 'Staff Login (Email & Password)',
+    staffAuthDesc:
+      'Sign in with an admin-provisioned hospital staff account. Public sign-up is disabled; your UID must be listed in /allowed_staff.',
+    staffEmailLabel: 'Staff Email',
+    staffPasswordLabel: 'Password',
+    staffSignInBtn: 'Sign In to Sync',
+    staffSigningInBtn: 'Signing in...',
+    staffSignOutBtn: 'Sign Out',
+    staffSignedInAs: 'Signed in as',
+    staffUidLabel: 'Staff UID',
+    staffCopyUidBtn: 'Copy UID',
+    staffCopiedUidBtn: 'Copied!',
+    staffAllowlistHint:
+      'Admin step: Add /allowed_staff/<labId>/<UID>: true in Firebase Console -> Realtime Database.',
+    dataMinimizationLabel: 'Data Minimization: Sync Lab # + Age/Sex Only',
+    dataMinimizationDesc:
+      'Keeps full patient names and receipt numbers local on the reception device/paper slip — never uploads patient names to Firebase.',
 
     shiftSummaryTitle: "Today's Shift Summary",
     shiftSummarySubtitle: 'Live local register totals & 1-tap CSV export for Excel.',
@@ -589,9 +604,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     pinDrawerTab: 'القفل والمعمل',
     shiftDrawerTab: 'الوردية و CSV',
     catalogDrawerTab: 'القائمة',
-    pinSettingsTitle: 'قفل الموظفين (4 أرقام)',
+    pinSettingsTitle: 'قفل الشاشة السريع (4 أرقام — للراحة فقط)',
     pinSettingsDesc:
-      'يحمي شاشات الاستقبال والمعمل عند ترك الجهاز على شاشة الجاهز أو أثناء تسليم الوردية.',
+      'قفل محلي سريع عند ترك الجهاز على شاشة الجاهز. حماية البيانات السحابية تتم عبر تسجيل دخول الموظفين وقائمة UID المصرّح بها.',
     pinStatusEnabled: 'القفل مفعّل',
     pinStatusDisabled: 'القفل غير مفعّل',
     pinInputLabel: 'تعيين / تغيير رمز من 4 أرقام',
@@ -603,39 +618,47 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     labNamePlaceholder: 'مثال: معمل مستشفى أم ضوابان التعليمي',
     labNameSaveBtn: 'حفظ الاسم',
 
-    syncTitle: 'المزامنة بين الأجهزة',
+    syncTitle: 'المزامنة المؤمّنة (Firebase Auth + RTDB)',
     syncDesc:
-      'مزامنة اختيارية بين هواتف الاستقبال والمعمل وشاشة الجاهز. يعمل 100% بدون إنترنت مع إعادة رفع تلقائية.',
-    syncTabFirebase: 'Firebase سحابي',
-    syncTabHotspot: 'واي فاي محلي',
-    syncTabSupabase: 'Supabase',
-    syncSudanReadyBadge: 'يعمل في السودان',
-    syncFirebaseUrlLabel: 'رابط قاعدة بيانات Firebase',
+      'مزامنة سحابية محمية للمعمل. يُسمح فقط لحسابات الموظفين المضافة في /allowed_staff بالمزامنة. يعمل 100% بدون إنترنت.',
+    syncSudanReadyBadge: 'قائمة UID محمية',
+    syncApiKeyLabel: 'مفتاح واجهة الويب (Firebase Web API Key)',
+    syncFirebaseUrlLabel: 'رابط قاعدة بيانات Firebase Realtime',
     syncFirebaseHint:
-      'مزامنة سحابية مجانية عبر HTTPS — تعمل مباشرة من السودان بدون VPN. الصق firebase/database.rules.json في قواعد Firebase.',
-    syncHotspotUrlLabel: 'رابط خادم الواي فاي المحلي',
-    syncHotspotHint:
-      'شغّل "npm run sync-server" على جهاز محمول عبر نقطة اتصال واي فاي للمزامنة بدون إنترنت.',
-    syncHotspotHttpsNotice:
-      'أنت تتصفح النسخة المؤمّنة HTTPS. يمنع المتصفح الاتصال بخادم HTTP محلي — افتح http://<laptop-ip>:8787 مباشرة على الهواتف لاستخدام مزامنة الواي فاي المحلي.',
+      'محمي بقواعد firebase/database.rules.json (قائمة الموظفين /allowed_staff) ومسار /ready_board المعزول.',
+    syncLabIdLabel: 'معرّف المعمل / الفرع',
     syncStatusLocal: 'محلي بدون إنترنت',
-    syncStatusHotspot: 'واي فاي محلي',
+    syncStatusAuthRequired: 'تسجيل دخول',
     syncStatusConnected: 'متصل ومتزامن',
     syncStatusSyncing: 'جارٍ المزامنة...',
     syncStatusOffline: 'غير متصل',
     syncStatusError: 'إعادة المحاولة',
     syncQueuedSuffix: 'بالانتظار',
-    syncUrlLabel: 'رابط مشروع Supabase',
-    syncKeyLabel: 'مفتاح Anon Key',
-    syncLabIdLabel: 'معرّف المعمل / الفرع',
-    syncConnectBtn: 'اختبار والاتصال',
-    syncTestingBtn: 'جارٍ الاختبار...',
+    syncConnectBtn: 'حفظ والتحقق من الإعدادات',
+    syncTestingBtn: 'جارٍ التحقق...',
     syncNowBtn: 'مزامنة الآن',
     syncDisconnectBtn: 'إيقاف (محلي فقط)',
     syncLastSyncedLabel: 'آخر مزامنة',
-    syncRealtimeLive: 'بث فوري مباشر',
+    syncRealtimeLive: 'بث فوري مؤمّن',
     syncRealtimePolling: 'مزامنة تلقائية',
     syncPendingQueueLabel: 'عمليات بانتظار الرفع',
+    staffAuthTitle: 'تسجيل دخول الموظفين (البريد وكلمة المرور)',
+    staffAuthDesc:
+      'سجّل الدخول بحساب موظف معتمد من مدير المعمل. التسجيل العام معطّل ويجب إدراج معرّف UID في /allowed_staff.',
+    staffEmailLabel: 'البريد الإلكتروني للموظف',
+    staffPasswordLabel: 'كلمة المرور',
+    staffSignInBtn: 'تسجيل الدخول للمزامنة',
+    staffSigningInBtn: 'جارٍ تسجيل الدخول...',
+    staffSignOutBtn: 'تسجيل الخروج',
+    staffSignedInAs: 'مسجّل الدخول باسم',
+    staffUidLabel: 'معرّف UID',
+    staffCopyUidBtn: 'نسخ UID',
+    staffCopiedUidBtn: 'تم النسخ!',
+    staffAllowlistHint:
+      'خطوة المدير: أضف /allowed_staff/<labId>/<UID>: true في Firebase Console -> Realtime Database.',
+    dataMinimizationLabel: 'تقليل البيانات: مزامنة رقم المعمل والعمر/النوع فقط',
+    dataMinimizationDesc:
+      'يبقي أسماء المرضى وأرقام الإيصالات محلياً على جهاز الاستقبال والورقة فقط — دون رفع الأسماء إلى السحابة.',
 
     shiftSummaryTitle: 'ملخص الوردية اليومية',
     shiftSummarySubtitle: 'إجماليات السجل المحلي وتصدير CSV بضغطة واحدة لبرنامج Excel.',
