@@ -1,0 +1,25 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "labs": {
+      "$labId": {
+        ".read": true,
+        ".write": true,
+        "days": {
+          "$workDate": {
+            "orders": {
+              ".indexOn": ["lab_number", "status"]
+            },
+            "order_tests": {
+              ".indexOn": ["order_id", "section", "status"]
+            }
+          }
+        },
+        "tests_catalog": {
+          ".indexOn": ["section", "active"]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,82 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+/* Hide horizontal scrollbar on section filter strips while keeping touch scroll smooth */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* ==================== PRINT STYLES (A4 COMPACT & 58mm THERMAL) ==================== */
+@media print {
+  @page {
+    margin: 6mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Hide app shell & toolbars when printing the unified report card */
+  .no-print {
+    display: none !important;
+  }
+
+  /* Ensure the print modal container stretches cleanly without fixed scroll clipping */
+  .print-overlay-root {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: transparent !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-sheet[data-print-mode='a4'] {
+    width: 100% !important;
+    max-width: 190mm !important;
+    padding: 2mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+
+  .print-sheet[data-print-mode='thermal58'] {
+    width: 54mm !important;
+    max-width: 54mm !important;
+    padding: 0 !important;
+    font-size: 10px !important;
+    line-height: 1.25 !important;
+  }
+}

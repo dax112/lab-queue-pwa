@@ -1,0 +1,3 @@
+# SPA fallback for Cloudflare Pages & Netlify
+# Existing static assets (/assets/*, /sw.js, /manifest.webmanifest) are served directly first.
+/* /index.html 200
