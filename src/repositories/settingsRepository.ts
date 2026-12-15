@@ -216,6 +216,11 @@ export async function getSyncConfig(): Promise<SyncConfig | null> {
   return getEnvSyncConfig();
 }
 
+export async function clearStoredSyncConfigOverride(): Promise<SyncConfig | null> {
+  await db.app_meta.delete(SYNC_CONFIG_KEY);
+  return getEnvSyncConfig();
+}
+
 export async function setSyncConfig(config: SyncConfig | null): Promise<void> {
   if (!config) {
     await db.app_meta.put({

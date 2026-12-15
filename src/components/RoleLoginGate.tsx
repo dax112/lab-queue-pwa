@@ -37,6 +37,7 @@ interface RoleLoginGateProps {
   syncSnapshot: SyncSnapshot;
   isDemoPreview?: boolean;
   onExitDemoPreview?: () => void;
+  onResetSyncDefaults?: () => void;
   onRetrySync: () => void;
 }
 
@@ -48,6 +49,7 @@ export function RoleLoginGate({
   syncSnapshot,
   isDemoPreview = false,
   onExitDemoPreview,
+  onResetSyncDefaults,
   onRetrySync
 }: RoleLoginGateProps) {
   const { lang, t, toggleLanguage } = useLanguage();
@@ -240,7 +242,7 @@ export function RoleLoginGate({
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={onRetrySync}
@@ -249,6 +251,15 @@ export function RoleLoginGate({
                   <RefreshCw className="h-4 w-4" />
                   <span>{t.syncNowBtn}</span>
                 </button>
+                {onResetSyncDefaults && (
+                  <button
+                    type="button"
+                    onClick={onResetSyncDefaults}
+                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    <span>Reset Config</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => signOutStaff()}

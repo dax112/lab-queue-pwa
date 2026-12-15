@@ -534,47 +534,87 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       return this.userRole;
     }
 
+    const { auth } = ensureFirebaseApp(this.config);
     const rtdb = this.getDatabaseInstance();
     goOnline(rtdb);
-    const uid = this.authUser.uid;
-    try {
-      const [adminSnap, collectionSnap, benchSnap, managerSnap, doctorSnap] =
-        await Promise.all([
-          get(ref(rtdb, `allowed_admin/${this.labKey}/${uid}`)).catch(() => null),
-          get(ref(rtdb, `allowed_collection/${this.labKey}/${uid}`)).catch(() => null),
-          get(ref(rtdb, `allowed_bench/${this.labKey}/${uid}`)).catch(() => null),
-          get(ref(rtdb, `allowed_managers/${this.labKey}/${uid}`)).catch(() => null),
-          get(ref(rtdb, `allowed_doctors/${this.labKey}/${uid}`)).catch(() => null)
-        ]);
 
+    // Ensure the Firebase SDK has a fresh ID token ready before RTDB evaluates rules
+    if (auth.currentUser) {
+      await auth.currentUser.getIdToken(true).catch(() => undefined);
+    }
+
+    const uid = this.authUser.uid;
+    const rolePaths = [
+      `allowed_admin/${this.labKey}/${uid}`,
+      `allowed_collection/${this.labKey}/${uid}`,
+      `allowed_bench/${this.labKey}/${uid}`,
+      `allowed_managers/${this.labKey}/${uid}`,
+      `allowed_doctors/${this.labKey}/${uid}`
+    ] as const;
+
+    // Retry up to 3 times if RTDB WebSocket is still finishing its auth handshake on mobile networks
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let hadTransportError = false;
+      const results = await Promise.all(
+        rolePaths.map((path) =>
+          get(ref(rtdb, path)).catch(() => {
+            hadTransportError = true;
+            return null;
+          })
+        )
+      );
+
+      const [adminSnap, collectionSnap, benchSnap, managerSnap, doctorSnap] = results;
       const doctorVal = doctorSnap?.val() as unknown;
 
       if (adminSnap?.val() === true) {
         this.userRole = 'admin';
         this.doctorClinicScope = null;
-      } else if (collectionSnap?.val() === true) {
+        this.emit();
+        return this.userRole;
+      }
+      if (collectionSnap?.val() === true) {
         this.userRole = 'collection';
         this.doctorClinicScope = null;
-      } else if (benchSnap?.val() === true) {
+        this.emit();
+        return this.userRole;
+      }
+      if (benchSnap?.val() === true) {
         this.userRole = 'bench';
         this.doctorClinicScope = null;
-      } else if (managerSnap?.val() === true) {
+        this.emit();
+        return this.userRole;
+      }
+      if (managerSnap?.val() === true) {
         this.userRole = 'manager';
         this.doctorClinicScope = null;
-      } else if (doctorVal === true) {
+        this.emit();
+        return this.userRole;
+      }
+      if (doctorVal === true) {
         this.userRole = 'doctor';
         this.doctorClinicScope = null;
-      } else if (typeof doctorVal === 'string' && doctorVal.trim().length > 0) {
+        this.emit();
+        return this.userRole;
+      }
+      if (typeof doctorVal === 'string' && doctorVal.trim().length > 0) {
         this.userRole = 'doctor';
         this.doctorClinicScope = doctorVal.trim();
-      } else {
-        this.userRole = 'unauthorized';
-        this.doctorClinicScope = null;
+        this.emit();
+        return this.userRole;
       }
-      this.emit();
-    } catch {
-      // Preserve last role if transiently offline
+
+      // If any probe errored (e.g. slow WSS auth handshake) or first attempt returned null, wait and retry
+      if (attempt < 2 && (hadTransportError || attempt === 0)) {
+        goOnline(rtdb);
+        await new Promise((resolve) => window.setTimeout(resolve, 650 * (attempt + 1)));
+        continue;
+      }
     }
+
+    this.userRole = 'unauthorized';
+    this.doctorClinicScope = null;
+    this.emit();
     return this.userRole;
   }
 
@@ -647,7 +687,11 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       if (prevUid !== nextUid) {
         this.allowlistDenied = false;
         this.lastError = null;
+        this.userRole = 'unauthorized';
+        this.doctorClinicScope = null;
         this.disconnectRealtime();
+        this.status = isNavigatorOnline() ? 'syncing' : 'offline';
+        this.emit();
         void clearSyncedLocalClinicalCache().then(() => {
           if (isNavigatorOnline()) {
             void this.syncNow();

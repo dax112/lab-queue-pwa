@@ -15,6 +15,7 @@ import { initDatabase } from './db/initDb';
 import { db } from './db/schema';
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import {
+  clearStoredSyncConfigOverride,
   getClinicsList,
   getDataMinimization,
   getEnvFirebaseDefaults,
@@ -303,6 +304,11 @@ function LabFlowShell() {
         syncSnapshot={syncSnapshot}
         isDemoPreview={syncSnapshot.mode === 'local' && previewLoginGate}
         onExitDemoPreview={() => setPreviewLoginGate(false)}
+        onResetSyncDefaults={() => {
+          void clearStoredSyncConfigOverride().then((envCfg) =>
+            handleSyncConfigUpdated(envCfg)
+          );
+        }}
         onRetrySync={() => void syncManager.syncNow(workDate)}
       />
     );
