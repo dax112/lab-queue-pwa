@@ -193,9 +193,17 @@ export function RoleLoginGate({
           )}
 
           {isCheckingRole ? (
-            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+            <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
               <RefreshCw className="h-7 w-7 animate-spin text-teal-700" />
               <p className="text-sm font-bold text-slate-700">{t.syncStatusSyncing}</p>
+              <button
+                type="button"
+                onClick={() => signOutStaff()}
+                className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>{t.staffSignOutBtn}</span>
+              </button>
             </div>
           ) : isSignedInWithoutRole && syncSnapshot.authUser ? (
             <div className="space-y-4">

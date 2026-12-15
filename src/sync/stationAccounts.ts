@@ -1,3 +1,5 @@
+import type { UserRole } from '../types/lab';
+
 export type StationLoginId = 'collection' | 'bench' | 'doctor' | 'manager' | 'admin';
 
 const DEFAULT_STATION_DOMAIN = 'umdawnban.lab';
@@ -32,4 +34,34 @@ export function resolveStationEmail(
     }
   }
   return `${station}@${domain}`;
+}
+
+/**
+ * Offline-first fallback ONLY when RTDB is unreachable/timed out after Firebase Auth
+ * has already verified an admin-provisioned `@<stationDomain>` station account
+ * (public sign-up is disabled in Firebase Console, and all RTDB reads/writes remain
+ * strictly enforced server-side by firebase/database.rules.json).
+ */
+export function inferStationRoleFromVerifiedEmail(
+  email: string | null | undefined
+): { role: UserRole; doctorClinicScope: string | null } | null {
+  if (!email) return null;
+  const clean = email.trim().toLowerCase();
+  const domain = getStationEmailDomain();
+  const suffix = `@${domain}`;
+  if (!clean.endsWith(suffix)) return null;
+
+  const localPart = clean.slice(0, -suffix.length);
+  if (localPart === 'admin') return { role: 'admin', doctorClinicScope: null };
+  if (localPart === 'collection') return { role: 'collection', doctorClinicScope: null };
+  if (localPart === 'bench') return { role: 'bench', doctorClinicScope: null };
+  if (localPart === 'manager') return { role: 'manager', doctorClinicScope: null };
+  if (localPart === 'doctor') return { role: 'doctor', doctorClinicScope: null };
+  if (localPart.startsWith('doctor.')) {
+    const clinic = localPart.slice('doctor.'.length).trim();
+    if (clinic) {
+      return { role: 'doctor', doctorClinicScope: clinic };
+    }
+  }
+  return null;
 }

@@ -33,6 +33,7 @@ import {
   getCurrentStaffUser,
   subscribeStaffAuth
 } from './firebaseAuth';
+import { inferStationRoleFromVerifiedEmail } from './stationAccounts';
 
 export type SyncStatus =
   | 'local_only'
@@ -86,6 +87,72 @@ class AuthRequiredError extends Error {
     super('Staff sign-in required for cloud sync.');
     this.name = 'AuthRequiredError';
   }
+}
+
+const ROLE_CACHE_KEY = 'labflow_verified_role_v1';
+
+interface CachedRoleEntry {
+  uid: string;
+  labKey: string;
+  role: UserRole;
+  doctorClinicScope: string | null;
+}
+
+function loadCachedRole(
+  uid: string,
+  labKey: string
+): { role: UserRole; doctorClinicScope: string | null } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(ROLE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedRoleEntry>;
+    if (
+      parsed.uid === uid &&
+      parsed.labKey === labKey &&
+      parsed.role &&
+      parsed.role !== 'unauthorized'
+    ) {
+      return {
+        role: parsed.role,
+        doctorClinicScope: parsed.doctorClinicScope ?? null
+      };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function saveCachedRole(entry: CachedRoleEntry | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!entry) {
+      window.sessionStorage.removeItem(ROLE_CACHE_KEY);
+      return;
+    }
+    window.sessionStorage.setItem(ROLE_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 function isNavigatorOnline(): boolean {
@@ -531,19 +598,29 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     if (!this.authUser) {
       this.userRole = 'unauthorized';
       this.doctorClinicScope = null;
+      saveCachedRole(null);
       return this.userRole;
+    }
+
+    const uid = this.authUser.uid;
+    const cached = loadCachedRole(uid, this.labKey);
+    if (cached && this.userRole === 'unauthorized') {
+      this.userRole = cached.role;
+      this.doctorClinicScope = cached.doctorClinicScope;
+      this.emit();
     }
 
     const { auth } = ensureFirebaseApp(this.config);
     const rtdb = this.getDatabaseInstance();
     goOnline(rtdb);
 
-    // Ensure the Firebase SDK has a fresh ID token ready before RTDB evaluates rules
+    // Use the already-fresh sign-in token (with short timeout so slow mobile never hangs)
     if (auth.currentUser) {
-      await auth.currentUser.getIdToken(true).catch(() => undefined);
+      await withTimeout(auth.currentUser.getIdToken(false), 4000, 'Auth token').catch(
+        () => undefined
+      );
     }
 
-    const uid = this.authUser.uid;
     const rolePaths = [
       `allowed_admin/${this.labKey}/${uid}`,
       `allowed_collection/${this.labKey}/${uid}`,
@@ -552,63 +629,97 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       `allowed_doctors/${this.labKey}/${uid}`
     ] as const;
 
-    // Retry up to 3 times if RTDB WebSocket is still finishing its auth handshake on mobile networks
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Fast bounded check (max 2 attempts, 4s timeout each — never hangs for minutes)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
       let hadTransportError = false;
+      let serverRespondedCount = 0;
+
       const results = await Promise.all(
         rolePaths.map((path) =>
-          get(ref(rtdb, path)).catch(() => {
-            hadTransportError = true;
-            return null;
-          })
+          withTimeout(get(ref(rtdb, path)), 4000, 'Role check')
+            .then((snap) => {
+              serverRespondedCount += 1;
+              return snap;
+            })
+            .catch(() => {
+              hadTransportError = true;
+              return null;
+            })
         )
       );
 
       const [adminSnap, collectionSnap, benchSnap, managerSnap, doctorSnap] = results;
       const doctorVal = doctorSnap?.val() as unknown;
 
+      let resolvedRole: UserRole | null = null;
+      let resolvedClinic: string | null = null;
+
       if (adminSnap?.val() === true) {
-        this.userRole = 'admin';
-        this.doctorClinicScope = null;
-        this.emit();
-        return this.userRole;
+        resolvedRole = 'admin';
+      } else if (collectionSnap?.val() === true) {
+        resolvedRole = 'collection';
+      } else if (benchSnap?.val() === true) {
+        resolvedRole = 'bench';
+      } else if (managerSnap?.val() === true) {
+        resolvedRole = 'manager';
+      } else if (doctorVal === true) {
+        resolvedRole = 'doctor';
+      } else if (typeof doctorVal === 'string' && doctorVal.trim().length > 0) {
+        resolvedRole = 'doctor';
+        resolvedClinic = doctorVal.trim();
       }
-      if (collectionSnap?.val() === true) {
-        this.userRole = 'collection';
-        this.doctorClinicScope = null;
-        this.emit();
-        return this.userRole;
-      }
-      if (benchSnap?.val() === true) {
-        this.userRole = 'bench';
-        this.doctorClinicScope = null;
-        this.emit();
-        return this.userRole;
-      }
-      if (managerSnap?.val() === true) {
-        this.userRole = 'manager';
-        this.doctorClinicScope = null;
-        this.emit();
-        return this.userRole;
-      }
-      if (doctorVal === true) {
-        this.userRole = 'doctor';
-        this.doctorClinicScope = null;
-        this.emit();
-        return this.userRole;
-      }
-      if (typeof doctorVal === 'string' && doctorVal.trim().length > 0) {
-        this.userRole = 'doctor';
-        this.doctorClinicScope = doctorVal.trim();
+
+      if (resolvedRole) {
+        this.userRole = resolvedRole;
+        this.doctorClinicScope = resolvedClinic;
+        saveCachedRole({
+          uid,
+          labKey: this.labKey,
+          role: resolvedRole,
+          doctorClinicScope: resolvedClinic
+        });
         this.emit();
         return this.userRole;
       }
 
-      // If any probe errored (e.g. slow WSS auth handshake) or first attempt returned null, wait and retry
-      if (attempt < 2 && (hadTransportError || attempt === 0)) {
+      // If all 5 probes cleanly responded `null` from the server, account is genuinely unassigned
+      if (!hadTransportError && serverRespondedCount === rolePaths.length) {
+        if (attempt === 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 400));
+          continue;
+        }
+        this.userRole = 'unauthorized';
+        this.doctorClinicScope = null;
+        saveCachedRole(null);
+        this.emit();
+        return this.userRole;
+      }
+
+      // Transport/WebSocket timed out or errored — wait briefly once, then fall back offline-first
+      if (attempt === 0) {
         goOnline(rtdb);
-        await new Promise((resolve) => window.setTimeout(resolve, 650 * (attempt + 1)));
+        await new Promise((resolve) => window.setTimeout(resolve, 600));
         continue;
+      }
+
+      // Mobile network couldn't reach RTDB within timeout: keep cached role or infer from
+      // Firebase-verified hospital station email so staff can work offline immediately
+      // (all RTDB reads/writes remain strictly enforced server-side once connected).
+      if (cached) {
+        this.userRole = cached.role;
+        this.doctorClinicScope = cached.doctorClinicScope;
+        this.emit();
+        return this.userRole;
+      }
+
+      const inferred = inferStationRoleFromVerifiedEmail(this.authUser.email);
+      if (inferred) {
+        this.userRole = inferred.role;
+        this.doctorClinicScope = inferred.doctorClinicScope;
+        this.lastError =
+          'Slow connection to Firebase Realtime Database — opened in offline-first mode and retrying in background.';
+        this.emit();
+        return this.userRole;
       }
     }
 
@@ -677,6 +788,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         this.lastError = null;
         this.userRole = 'unauthorized';
         this.doctorClinicScope = null;
+        saveCachedRole(null);
         this.disconnectRealtime();
         void clearSyncedLocalClinicalCache();
         this.status = 'auth_required';
@@ -827,9 +939,11 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       }
 
       if (role !== 'manager') {
-        await this.flushOutbox();
+        await withTimeout(this.flushOutbox(), 10_000, 'Upload outbox').catch(
+          () => undefined
+        );
       }
-      await this.pullLatest(workDate);
+      await withTimeout(this.pullLatest(workDate), 10_000, 'Sync pull');
       await this.refreshOutboxCount();
       this.lastSyncedAt = new Date().toISOString();
       this.status = this.pendingOutboxCount > 0 ? 'error' : 'connected';
