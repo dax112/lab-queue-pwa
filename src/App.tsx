@@ -72,6 +72,7 @@ function LabFlowShell() {
     syncManager.getSnapshot()
   );
   const [localPreviewRole, setLocalPreviewRole] = useState<LocalPreviewRole>('local');
+  const [previewLoginGate, setPreviewLoginGate] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [workDate, setWorkDate] = useState<string>(() => getLocalWorkDate());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -287,17 +288,21 @@ function LabFlowShell() {
     );
   }
 
-  // Strict Full-Screen Sign-In Gate when Firebase Cloud Sync is active
+  // Strict Full-Screen Sign-In Gate when Firebase Cloud Sync is active (or previewed locally)
   if (
-    syncSnapshot.mode === 'firebase' &&
-    (!syncSnapshot.authUser || syncSnapshot.userRole === 'unauthorized')
+    (syncSnapshot.mode === 'firebase' &&
+      (!syncSnapshot.authUser || syncSnapshot.userRole === 'unauthorized')) ||
+    (syncSnapshot.mode === 'local' && previewLoginGate)
   ) {
     return (
       <RoleLoginGate
         apiKey={effectiveApiKey}
         labId={effectiveLabId}
         labDisplayName={labDisplayName}
+        clinics={clinics}
         syncSnapshot={syncSnapshot}
+        isDemoPreview={syncSnapshot.mode === 'local' && previewLoginGate}
+        onExitDemoPreview={() => setPreviewLoginGate(false)}
         onRetrySync={() => void syncManager.syncNow(workDate)}
       />
     );
@@ -359,6 +364,13 @@ function LabFlowShell() {
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setPreviewLoginGate(true)}
+              className="rounded-lg border border-teal-300 bg-teal-50 px-2 py-0.5 font-extrabold text-teal-900 hover:bg-teal-100"
+            >
+              {t.stationPreviewGateBtn}
+            </button>
           </div>
         </div>
       )}

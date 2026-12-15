@@ -1,28 +1,42 @@
 import { useState } from 'react';
 import {
+  BarChart3,
   Check,
+  ClipboardList,
   Copy,
+  Eye,
+  EyeOff,
   FlaskConical,
   KeyRound,
   Languages,
   LogOut,
+  Microscope,
   RefreshCw,
+  Shield,
   ShieldAlert,
-  ShieldCheck
+  Stethoscope
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   signInStaffWithEmailPassword,
   signOutStaff
 } from '../sync/firebaseAuth';
+import {
+  resolveStationEmail,
+  type StationLoginId
+} from '../sync/stationAccounts';
 import type { SyncSnapshot } from '../sync/syncAdapter';
+import type { ClinicOption } from '../types/lab';
 import { copyTextOfflineSafe } from '../utils/exportAndPrint';
 
 interface RoleLoginGateProps {
   apiKey: string;
   labId: string;
   labDisplayName: string;
+  clinics: ClinicOption[];
   syncSnapshot: SyncSnapshot;
+  isDemoPreview?: boolean;
+  onExitDemoPreview?: () => void;
   onRetrySync: () => void;
 }
 
@@ -30,26 +44,84 @@ export function RoleLoginGate({
   apiKey,
   labId,
   labDisplayName,
+  clinics,
   syncSnapshot,
+  isDemoPreview = false,
+  onExitDemoPreview,
   onRetrySync
 }: RoleLoginGateProps) {
   const { lang, t, toggleLanguage } = useLanguage();
-  const [email, setEmail] = useState('');
+  const [selectedStation, setSelectedStation] = useState<StationLoginId>('bench');
+  const [selectedClinicId, setSelectedClinicId] = useState<string>('all');
+  const [useCustomEmail, setUseCustomEmail] = useState(false);
+  const [customEmail, setCustomEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uidCopied, setUidCopied] = useState(false);
 
   const hospitalTitle = labDisplayName.trim() || t.defaultLabHeader;
   const isSignedInWithoutRole =
-    Boolean(syncSnapshot.authUser) && syncSnapshot.userRole === 'unauthorized';
+    !isDemoPreview &&
+    Boolean(syncSnapshot.authUser) &&
+    syncSnapshot.userRole === 'unauthorized';
+
+  const stationOptions: Array<{
+    id: StationLoginId;
+    label: string;
+    icon: typeof ClipboardList;
+    activeClass: string;
+  }> = [
+    {
+      id: 'collection',
+      label: t.navCollection,
+      icon: ClipboardList,
+      activeClass: 'border-teal-700 bg-teal-50 text-teal-950 ring-2 ring-teal-600/25'
+    },
+    {
+      id: 'bench',
+      label: t.navBench,
+      icon: Microscope,
+      activeClass: 'border-emerald-700 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-600/25'
+    },
+    {
+      id: 'doctor',
+      label: t.navDoctors,
+      icon: Stethoscope,
+      activeClass: 'border-indigo-700 bg-indigo-50 text-indigo-950 ring-2 ring-indigo-600/25'
+    },
+    {
+      id: 'manager',
+      label: t.navManager,
+      icon: BarChart3,
+      activeClass: 'border-amber-700 bg-amber-50 text-amber-950 ring-2 ring-amber-600/25'
+    },
+    {
+      id: 'admin',
+      label: t.roleAdminBadge,
+      icon: Shield,
+      activeClass: 'border-slate-900 bg-slate-100 text-slate-950 ring-2 ring-slate-900/20'
+    }
+  ];
+
+  const resolvedEmail = useCustomEmail
+    ? customEmail.trim()
+    : resolveStationEmail(
+        selectedStation,
+        selectedStation === 'doctor' ? selectedClinicId : undefined
+      );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (isDemoPreview) {
+      setError(t.stationDemoPreviewHint);
+      return;
+    }
     setSubmitting(true);
     try {
-      await signInStaffWithEmailPassword(apiKey, email, password);
+      await signInStaffWithEmailPassword(apiKey, resolvedEmail, password);
       setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Sign-in failed.');
@@ -67,13 +139,16 @@ export function RoleLoginGate({
     }
   };
 
+  const activeStationLabel =
+    stationOptions.find((s) => s.id === selectedStation)?.label ?? '';
+
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-100 p-4">
       <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
         {/* Hospital Header */}
         <div className="bg-teal-800 px-5 py-5 text-white">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/15">
                 <FlaskConical className="h-6 w-6" />
               </div>
@@ -95,6 +170,19 @@ export function RoleLoginGate({
         </div>
 
         <div className="p-5">
+          {isDemoPreview && onExitDemoPreview && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-bold text-indigo-900">
+              <span>{t.stationDemoBanner}</span>
+              <button
+                type="button"
+                onClick={onExitDemoPreview}
+                className="rounded-lg bg-indigo-700 px-2.5 py-1 text-[11px] font-extrabold text-white hover:bg-indigo-800"
+              >
+                {t.stationExitPreviewBtn}
+              </button>
+            </div>
+          )}
+
           {isSignedInWithoutRole && syncSnapshot.authUser ? (
             <div className="space-y-4">
               <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5">
@@ -160,61 +248,116 @@ export function RoleLoginGate({
               </div>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-teal-800">
-                <KeyRound className="h-4 w-4 shrink-0" />
-                <span>{t.gateSignInPrompt}</span>
-              </div>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {!useCustomEmail ? (
+                <>
+                  {/* Step 1: Tap Your Station */}
+                  <div>
+                    <label className="mb-2 block text-xs font-extrabold text-slate-700">
+                      {t.stationChooseLabel}
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {stationOptions.map((item) => {
+                        const Icon = item.icon;
+                        const active = selectedStation === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedStation(item.id);
+                              setError(null);
+                            }}
+                            className={`flex items-center gap-2.5 rounded-2xl border p-3 text-start transition active:scale-[0.98] ${
+                              item.id === 'admin' ? 'col-span-2' : ''
+                            } ${
+                              active
+                                ? item.activeClass
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Icon className="h-5 w-5 shrink-0" />
+                            <span className="text-sm font-extrabold">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-50 p-2.5 text-[11px] font-bold text-slate-700">
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
-                  {t.roleCollectionBadge}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
-                  {t.roleBenchBadge}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
-                  {t.roleDoctorBadge}
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
-                  {t.roleManagerBadge}
-                </span>
-              </div>
+                  {/* Optional Clinic Picker for Clinic-Scoped Doctor Accounts */}
+                  {selectedStation === 'doctor' && (
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        {t.stationDoctorClinicLabel}
+                      </label>
+                      <select
+                        value={selectedClinicId}
+                        onChange={(e) => setSelectedClinicId(e.target.value)}
+                        className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                      >
+                        <option value="all">{t.allClinicsLabel}</option>
+                        {clinics.map((clinic) => (
+                          <option key={clinic.id} value={clinic.id}>
+                            {lang === 'ar' ? clinic.name_ar : clinic.name_en}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    {t.staffEmailLabel}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    autoComplete="username"
+                    dir="ltr"
+                    value={customEmail}
+                    onChange={(e) => setCustomEmail(e.target.value)}
+                    placeholder="admin@hospital.org"
+                    className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
 
+              {/* Step 2: Single Password / Access Code Box */}
               <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
-                  {t.staffEmailLabel}
+                <label className="mb-1 flex items-center justify-between text-xs font-extrabold text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+                    <span>{t.stationPasswordLabel}</span>
+                  </span>
                 </label>
-                <input
-                  type="email"
-                  required
-                  autoComplete="username"
-                  dir="ltr"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="collection@hospital.org"
-                  className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
-                  {t.staffPasswordLabel}
-                </label>
-                <input
-                  type="password"
-                  required
-                  autoComplete="current-password"
-                  dir="ltr"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    dir="ltr"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setError(null);
+                    }}
+                    placeholder={t.stationPasswordPlaceholder}
+                    className="h-12 w-full rounded-xl border border-slate-300 bg-slate-50 pe-11 ps-3.5 text-base font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute end-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70"
+                    aria-label="Toggle password visibility"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
 
               {error && (
@@ -225,11 +368,28 @@ export function RoleLoginGate({
 
               <button
                 type="submit"
-                disabled={submitting || !email.trim() || !password}
+                disabled={submitting || !password || (useCustomEmail && !customEmail.trim())}
                 className="h-12 w-full rounded-xl bg-teal-700 px-4 text-sm font-extrabold text-white shadow-sm transition hover:bg-teal-800 active:scale-[0.99] disabled:opacity-40"
               >
-                {submitting ? t.staffSigningInBtn : t.staffSignInBtn}
+                {submitting
+                  ? t.staffSigningInBtn
+                  : useCustomEmail
+                    ? t.staffSignInBtn
+                    : `${t.stationEnterPrefix} ${activeStationLabel}`}
               </button>
+
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseCustomEmail((prev) => !prev);
+                    setError(null);
+                  }}
+                  className="text-xs font-semibold text-slate-500 underline-offset-2 hover:text-teal-700 hover:underline"
+                >
+                  {useCustomEmail ? t.stationUseSimpleCodeLink : t.stationUseCustomEmailLink}
+                </button>
+              </div>
             </form>
           )}
         </div>

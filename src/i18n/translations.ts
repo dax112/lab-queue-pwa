@@ -23,6 +23,17 @@ export interface Translations {
   gateSignInPrompt: string;
   gateNoRoleTitle: string;
   gateNoRoleDesc: string;
+  stationChooseLabel: string;
+  stationDoctorClinicLabel: string;
+  stationPasswordLabel: string;
+  stationPasswordPlaceholder: string;
+  stationEnterPrefix: string;
+  stationUseCustomEmailLink: string;
+  stationUseSimpleCodeLink: string;
+  stationPreviewGateBtn: string;
+  stationDemoBanner: string;
+  stationExitPreviewBtn: string;
+  stationDemoPreviewHint: string;
   clinicLabel: string;
   doctorNameLabel: string;
   doctorNamePlaceholder: string;
@@ -335,6 +346,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     gateNoRoleTitle: 'Account Not Assigned to a Lab Role',
     gateNoRoleDesc:
       'Your sign-in worked, but your UID is not yet listed in any Firebase role allowlist. Share your UID below with the Hospital Admin.',
+    stationChooseLabel: '1. Tap Your Station',
+    stationDoctorClinicLabel: 'Clinic / Ward (leave All Clinics for rotating doctors)',
+    stationPasswordLabel: '2. Enter Station Password',
+    stationPasswordPlaceholder: 'Type your station password...',
+    stationEnterPrefix: 'Enter',
+    stationUseCustomEmailLink: 'Sign in with custom email instead',
+    stationUseSimpleCodeLink: 'Back to simple station picker',
+    stationPreviewGateBtn: 'Preview Login Screen',
+    stationDemoBanner: 'Local Preview of Station Login Screen',
+    stationExitPreviewBtn: 'Back to App',
+    stationDemoPreviewHint:
+      'This is a local offline preview. When deployed with Firebase, entering the station password signs in directly.',
     clinicLabel: 'Clinic / Ward',
     doctorNameLabel: 'Doctor Name (Optional)',
     doctorNamePlaceholder: 'e.g. Dr. Ahmed',
@@ -639,6 +662,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     gateNoRoleTitle: 'لم يتم تعيين صلاحية لهذا الحساب بعد',
     gateNoRoleDesc:
       'تم تسجيل الدخول بنجاح، ولكن لم تتم إضافة معرّف UID الخاص بك لأي قائمة صلاحيات في Firebase. أرسل المعرّف أدناه لمدير النظام.',
+    stationChooseLabel: '١. اختر القسم الخاص بك',
+    stationDoctorClinicLabel: 'العيادة / القسم (اتركه «كل العيادات» للطبيب العام)',
+    stationPasswordLabel: '٢. أدخل كلمة مرور القسم',
+    stationPasswordPlaceholder: 'اكتب كلمة مرور القسم...',
+    stationEnterPrefix: 'دخول إلى',
+    stationUseCustomEmailLink: 'تسجيل الدخول ببريد إلكتروني خاص',
+    stationUseSimpleCodeLink: 'العودة لاختيار القسم السريع',
+    stationPreviewGateBtn: 'معاينة شاشة الدخول',
+    stationDemoBanner: 'معاينة محلية لشاشة الدخول بكلمة القسم',
+    stationExitPreviewBtn: 'العودة للتطبيق',
+    stationDemoPreviewHint:
+      'هذه معاينة محلية بدون إنترنت. عند النشر مع Firebase يتم الدخول مباشرة بكلمة مرور القسم.',
     clinicLabel: 'العيادة / القسم المحوّل',
     doctorNameLabel: 'اسم الطبيب (اختياري)',
     doctorNamePlaceholder: 'مثال: د. أحمد',
