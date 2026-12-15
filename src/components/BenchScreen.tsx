@@ -7,16 +7,17 @@ import {
   ChevronUp,
   Clock,
   Microscope,
-  Monitor,
   Pencil,
   Printer,
   Search,
+  Stethoscope,
   UserCheck,
   X
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { updateOrderStatus } from '../repositories/orderRepository';
 import type {
+  ClinicOption,
   Order,
   OrderTest,
   SaveOrderTestResultOutcome,
@@ -24,12 +25,14 @@ import type {
   TestCatalogItem
 } from '../types/lab';
 import { formatLabNumber, formatShortTime } from '../utils/format';
+import { evaluateHa360FieldFlag, isCbcHa360Panel } from '../utils/ha360Parser';
 import {
   evaluateQualitativeFlag,
   formatReferenceRange,
   parsePanelResult
 } from '../utils/results';
 import { SECTION_MAP, SECTIONS } from '../utils/sections';
+import { getClinicLabel } from '../utils/shiftsAndClinics';
 import { ResultEntryCard } from './ResultEntryCard';
 import { ResultFlagBadge } from './ResultFlagBadge';
 
@@ -39,6 +42,7 @@ const TECH_STORAGE_KEY = 'labflow_tech_initials';
 
 interface BenchScreenProps {
   catalog: TestCatalogItem[];
+  clinics: ClinicOption[];
   todaysOrders: Order[];
   todaysOrderTests: OrderTest[];
   onOpenPrintCard?: (orderId: string) => void;
@@ -62,6 +66,7 @@ function getInitialTech(): string {
 
 export function BenchScreen({
   catalog,
+  clinics,
   todaysOrders,
   todaysOrderTests,
   onOpenPrintCard
@@ -671,6 +676,10 @@ export function BenchScreen({
                           >
                             {isOnBoard ? t.onReadyBoardStatus : t.completeStatus}
                           </span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-teal-800 ring-1 ring-teal-200">
+                            {getClinicLabel(order.clinic_id, clinics, lang)}
+                            {order.doctor_name ? ` • ${order.doctor_name}` : ''}
+                          </span>
                           <span className="text-[11px] text-slate-500">
                             {allOrderTests.length} {t.testsShort}
                           </span>
@@ -744,16 +753,20 @@ export function BenchScreen({
                                     const subFlag =
                                       cat.panel_mode === 'qualitative'
                                         ? evaluateQualitativeFlag(v, cat)
-                                        : '';
+                                        : isCbcHa360Panel(cat.id, cat.sub_fields)
+                                          ? evaluateHa360FieldFlag(k, v, order.sex)
+                                          : '';
                                     return (
                                       <span
                                         key={k}
                                         className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs ${
-                                          subFlag === 'REACTIVE'
+                                          subFlag === 'REACTIVE' || subFlag === 'HIGH'
                                             ? 'border-rose-300 bg-rose-100 font-bold text-rose-900'
-                                            : subFlag === 'INVALID'
-                                              ? 'border-amber-300 bg-amber-100 font-bold text-amber-950'
-                                              : 'border-slate-200 bg-white text-slate-800'
+                                            : subFlag === 'LOW'
+                                              ? 'border-sky-300 bg-sky-100 font-bold text-sky-900'
+                                              : subFlag === 'INVALID'
+                                                ? 'border-amber-300 bg-amber-100 font-bold text-amber-950'
+                                                : 'border-slate-200 bg-white text-slate-800'
                                         }`}
                                       >
                                         <span className="text-slate-500">{k}:</span>
@@ -801,8 +814,8 @@ export function BenchScreen({
                           onClick={() => handleOrderStatusAction(order.id, 'READY')}
                           className="flex h-11 items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-50 px-3 text-xs font-extrabold text-emerald-800 transition active:scale-[0.98] hover:bg-emerald-100 disabled:opacity-50 sm:text-sm"
                         >
-                          <Monitor className="h-4 w-4 shrink-0" />
-                          <span>{t.putOnReadyBoardBtn}</span>
+                          <Stethoscope className="h-4 w-4 shrink-0" />
+                          <span>{t.sendToDoctorBtn}</span>
                         </button>
                       )}
 

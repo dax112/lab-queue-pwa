@@ -26,8 +26,11 @@ import {
 } from '../repositories/catalogRepository';
 import {
   getEnvFirebaseDefaults,
+  setClinicsList,
   setDataMinimization,
   setLabDisplayName,
+  setManagerPhone,
+  setShiftSchedule,
   setStaffPin,
   setSyncConfig
 } from '../repositories/settingsRepository';
@@ -40,11 +43,13 @@ import {
   type SyncSnapshot
 } from '../sync/syncAdapter';
 import type {
+  ClinicOption,
   Order,
   OrderTest,
   PanelMode,
   ResultType,
   SectionId,
+  ShiftDefinition,
   SyncConfig,
   TestCatalogItem
 } from '../types/lab';
@@ -66,11 +71,17 @@ interface CatalogDrawerProps {
   todaysOrderTests: OrderTest[];
   staffPin: string | null;
   labDisplayName: string;
+  shifts: ShiftDefinition[];
+  clinics: ClinicOption[];
+  managerPhone: string;
   syncConfig: SyncConfig | null;
   dataMinimization: boolean;
   syncSnapshot: SyncSnapshot;
   onPinUpdated: (nextPin: string | null) => void;
   onLabNameUpdated: (nextName: string) => void;
+  onShiftsUpdated: (nextShifts: ShiftDefinition[]) => void;
+  onClinicsUpdated: (nextClinics: ClinicOption[]) => void;
+  onManagerPhoneUpdated: (nextPhone: string) => void;
   onSyncConfigUpdated: (nextConfig: SyncConfig | null) => Promise<void>;
   onDataMinimizationUpdated: (enabled: boolean) => void;
   onSyncNow: () => void;
@@ -169,11 +180,17 @@ export function CatalogDrawer({
   todaysOrderTests,
   staffPin,
   labDisplayName,
+  shifts,
+  clinics,
+  managerPhone,
   syncConfig,
   dataMinimization,
   syncSnapshot,
   onPinUpdated,
   onLabNameUpdated,
+  onShiftsUpdated,
+  onClinicsUpdated,
+  onManagerPhoneUpdated,
   onSyncConfigUpdated,
   onDataMinimizationUpdated,
   onSyncNow,
@@ -194,6 +211,12 @@ export function CatalogDrawer({
   const [pinSavedFeedback, setPinSavedFeedback] = useState(false);
   const [labNameDraft, setLabNameDraft] = useState(labDisplayName);
   const [labNameSaved, setLabNameSaved] = useState(false);
+  const [shiftsDraft, setShiftsDraft] = useState<ShiftDefinition[]>(shifts);
+  const [shiftsSaved, setShiftsSaved] = useState(false);
+  const [managerPhoneDraft, setManagerPhoneDraft] = useState(managerPhone);
+  const [managerPhoneSaved, setManagerPhoneSaved] = useState(false);
+  const [newClinicEn, setNewClinicEn] = useState('');
+  const [newClinicAr, setNewClinicAr] = useState('');
   const [firebaseApiKeyDraft, setFirebaseApiKeyDraft] = useState(
     syncConfig?.apiKey ?? envDefaults.apiKey ?? ''
   );
@@ -214,6 +237,14 @@ export function CatalogDrawer({
   useEffect(() => {
     setLabNameDraft(labDisplayName);
   }, [labDisplayName]);
+
+  useEffect(() => {
+    setShiftsDraft(shifts);
+  }, [shifts]);
+
+  useEffect(() => {
+    setManagerPhoneDraft(managerPhone);
+  }, [managerPhone]);
 
   useEffect(() => {
     setFirebaseApiKeyDraft(syncConfig?.apiKey ?? envDefaults.apiKey ?? '');
@@ -386,6 +417,43 @@ export function CatalogDrawer({
     onLabNameUpdated(labNameDraft.trim());
     setLabNameSaved(true);
     window.setTimeout(() => setLabNameSaved(false), 2000);
+  };
+
+  const handleSaveShifts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await setShiftSchedule(shiftsDraft);
+    onShiftsUpdated(shiftsDraft);
+    setShiftsSaved(true);
+    window.setTimeout(() => setShiftsSaved(false), 2000);
+  };
+
+  const handleSaveManagerPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await setManagerPhone(managerPhoneDraft);
+    onManagerPhoneUpdated(managerPhoneDraft.trim());
+    setManagerPhoneSaved(true);
+    window.setTimeout(() => setManagerPhoneSaved(false), 2000);
+  };
+
+  const handleAddClinic = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const en = newClinicEn.trim();
+    const ar = newClinicAr.trim() || en;
+    if (!en) return;
+    const id = slugifyId(en);
+    if (clinics.some((c) => c.id === id)) return;
+    const next = [...clinics, { id, name_en: en, name_ar: ar }];
+    await setClinicsList(next);
+    onClinicsUpdated(next);
+    setNewClinicEn('');
+    setNewClinicAr('');
+  };
+
+  const handleRemoveClinic = async (clinicId: string) => {
+    if (clinics.length <= 1) return;
+    const next = clinics.filter((c) => c.id !== clinicId);
+    await setClinicsList(next);
+    onClinicsUpdated(next);
   };
 
   const handleConnectSync = async (e: React.FormEvent) => {
@@ -1190,6 +1258,169 @@ export function CatalogDrawer({
                 )}
               </div>
             </form>
+
+            {/* 3-Shift Schedule + Lab Manager WhatsApp Phone */}
+            <form
+              onSubmit={handleSaveShifts}
+              className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4"
+            >
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {t.shiftsSettingsTitle}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {t.shiftsSettingsDesc}
+                </p>
+              </div>
+              <div className="space-y-2">
+                {shiftsDraft.map((shift, idx) => (
+                  <div
+                    key={shift.id}
+                    className="grid grid-cols-12 items-center gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                  >
+                    <span className="col-span-5 text-xs font-bold text-slate-800">
+                      {lang === 'ar' ? shift.name_ar : shift.name_en}
+                    </span>
+                    <div className="col-span-7 flex items-center justify-end gap-1.5" dir="ltr">
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={shift.start_hour}
+                        onChange={(e) => {
+                          const val = Math.max(0, Math.min(23, Number(e.target.value) || 0));
+                          setShiftsDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, start_hour: val } : item
+                            )
+                          );
+                        }}
+                        className="h-9 w-16 rounded-lg border border-slate-300 bg-white px-2 text-center text-xs font-bold text-slate-900"
+                      />
+                      <span className="text-xs font-bold text-slate-400">→</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={shift.end_hour}
+                        onChange={(e) => {
+                          const val = Math.max(0, Math.min(23, Number(e.target.value) || 0));
+                          setShiftsDraft((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, end_hour: val } : item
+                            )
+                          );
+                        }}
+                        className="h-9 w-16 rounded-lg border border-slate-300 bg-white px-2 text-center text-xs font-bold text-slate-900"
+                      />
+                      <span className="text-[10px] font-semibold text-slate-400">h</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between">
+                <button
+                  type="submit"
+                  className="h-9 rounded-xl bg-teal-700 px-4 text-xs font-extrabold text-white hover:bg-teal-800"
+                >
+                  {t.saveShiftsBtn}
+                </button>
+                {shiftsSaved && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                    <Check className="h-4 w-4" />
+                    {t.savedLabel}
+                  </span>
+                )}
+              </div>
+            </form>
+
+            {/* Lab Manager WhatsApp Phone */}
+            <form
+              onSubmit={handleSaveManagerPhone}
+              className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4"
+            >
+              <label className="block text-xs font-extrabold text-slate-800">
+                {t.managerPhoneLabel}
+              </label>
+              <p className="text-[11px] text-slate-500">{t.managerPhoneHint}</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={managerPhoneDraft}
+                  onChange={(e) => setManagerPhoneDraft(e.target.value)}
+                  placeholder="+249912345678"
+                  className="h-10 flex-1 rounded-xl border border-slate-300 bg-slate-50 px-3 font-mono text-xs font-bold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="h-10 rounded-xl bg-emerald-600 px-4 text-xs font-extrabold text-white hover:bg-emerald-700"
+                >
+                  {t.saveResultBtn}
+                </button>
+              </div>
+              {managerPhoneSaved && (
+                <p className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                  <Check className="h-4 w-4" />
+                  {t.savedLabel}
+                </p>
+              )}
+            </form>
+
+            {/* Hospital Clinics / Wards List */}
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {t.clinicsSettingsTitle}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {t.clinicsSettingsDesc}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {clinics.map((clinic) => (
+                  <span
+                    key={clinic.id}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-800"
+                  >
+                    <span>{lang === 'ar' ? clinic.name_ar : clinic.name_en}</span>
+                    {clinics.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveClinic(clinic.id)}
+                        className="text-slate-400 hover:text-rose-600"
+                        aria-label="Remove clinic"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+              <form onSubmit={handleAddClinic} className="grid grid-cols-12 gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={newClinicEn}
+                  onChange={(e) => setNewClinicEn(e.target.value)}
+                  placeholder={t.clinicAddEnPlaceholder}
+                  className="col-span-5 h-9 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-900"
+                />
+                <input
+                  type="text"
+                  value={newClinicAr}
+                  onChange={(e) => setNewClinicAr(e.target.value)}
+                  placeholder={t.clinicAddArPlaceholder}
+                  className="col-span-5 h-9 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={!newClinicEn.trim()}
+                  className="col-span-2 inline-flex h-9 items-center justify-center rounded-lg bg-slate-900 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </form>
+            </div>
 
             {/* Locked-Down Multi-Device Sync (Firebase Auth + UID Allowlist + Privacy Controls) */}
             <div className="space-y-3.5 rounded-2xl border border-slate-200 bg-white p-4">

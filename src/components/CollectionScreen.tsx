@@ -16,6 +16,7 @@ import {
   findDuplicateReceiptToday
 } from '../repositories/orderRepository';
 import type {
+  ClinicOption,
   CreatedOrderResult,
   Order,
   OrderTest,
@@ -25,18 +26,21 @@ import type {
 } from '../types/lab';
 import { formatLabNumber, formatSdg, formatShortTime } from '../utils/format';
 import { SECTION_MAP } from '../utils/sections';
+import { getClinicLabel } from '../utils/shiftsAndClinics';
 import { TestSelector } from './TestSelector';
 
 type CollectionTab = 'price_check' | 'paid_checkin';
 
 interface CollectionScreenProps {
   catalog: TestCatalogItem[];
+  clinics: ClinicOption[];
   todaysOrders: Order[];
   todaysOrderTests: OrderTest[];
 }
 
 export function CollectionScreen({
   catalog,
+  clinics,
   todaysOrders,
   todaysOrderTests
 }: CollectionScreenProps) {
@@ -51,6 +55,8 @@ export function CollectionScreen({
   const [patientName, setPatientName] = useState('');
   const [age, setAge] = useState('');
   const [sex, setSex] = useState<Sex>('');
+  const [clinicId, setClinicId] = useState<string>(() => clinics[0]?.id ?? 'outpatient');
+  const [doctorName, setDoctorName] = useState('');
   const [receiptNo, setReceiptNo] = useState('');
   const [isExempt, setIsExempt] = useState(false);
   const [duplicateOrder, setDuplicateOrder] = useState<Order | null>(null);
@@ -143,6 +149,7 @@ export function CollectionScreen({
     setPatientName('');
     setAge('');
     setSex('');
+    setDoctorName('');
     setReceiptNo('');
     setIsExempt(false);
     setDuplicateOrder(null);
@@ -167,6 +174,8 @@ export function CollectionScreen({
         patient_name: patientName,
         age,
         sex,
+        clinic_id: clinicId,
+        doctor_name: doctorName,
         receipt_no: receiptNo,
         is_exempt: isExempt,
         tests: selectedTests
@@ -320,7 +329,41 @@ export function CollectionScreen({
             </div>
           </div>
 
-          {/* Row 2: Receipt # + Exempt/Emergency Toggle */}
+          {/* Row 2: Referring Clinic / Ward + Optional Doctor Name */}
+          <div className="grid grid-cols-12 gap-2">
+            <div className="col-span-6">
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                {t.clinicLabel}
+              </label>
+              <select
+                value={clinicId}
+                onChange={(e) => setClinicId(e.target.value)}
+                className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-semibold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              >
+                {clinics.map((clinic) => (
+                  <option key={clinic.id} value={clinic.id}>
+                    {lang === 'ar' ? clinic.name_ar : clinic.name_en}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="col-span-6">
+              <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                {t.doctorNameLabel}
+              </label>
+              <input
+                type="text"
+                value={doctorName}
+                onChange={(e) => setDoctorName(e.target.value)}
+                placeholder={t.doctorNamePlaceholder}
+                autoComplete="off"
+                className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-semibold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+              />
+            </div>
+          </div>
+
+          {/* Row 3: Receipt # + Exempt/Emergency Toggle */}
           <div className="grid grid-cols-12 items-end gap-2">
             <div className="col-span-6 sm:col-span-5">
               <label className="mb-1 block text-[11px] font-bold text-slate-600">
@@ -459,6 +502,10 @@ export function CollectionScreen({
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                           <span>{formatShortTime(order.created_at)}</span>
+                          <span>•</span>
+                          <span className="font-semibold text-teal-700">
+                            {getClinicLabel(order.clinic_id, clinics, lang)}
+                          </span>
                           <span>•</span>
                           <span>
                             {ots.length} {t.testsShort}
@@ -618,6 +665,12 @@ export function CollectionScreen({
                         .join(' • ')}
                     </div>
                   )}
+                  <div className="mt-0.5 text-xs font-bold text-teal-700">
+                    {getClinicLabel(mintedResult.order.clinic_id, clinics, lang)}
+                    {mintedResult.order.doctor_name
+                      ? ` • ${mintedResult.order.doctor_name}`
+                      : ''}
+                  </div>
                 </div>
 
                 <div className="text-end">

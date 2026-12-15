@@ -6,9 +6,71 @@ export interface Translations {
   todayLabel: string;
   navCollection: string;
   navBench: string;
+  navDoctors: string;
+  navManager: string;
   navReadyBoard: string;
   catalogBtn: string;
   lockBtn: string;
+  roleManagerBadge: string;
+  roleDoctorBadge: string;
+  clinicLabel: string;
+  doctorNameLabel: string;
+  doctorNamePlaceholder: string;
+  sendToDoctorBtn: string;
+  ha360BannerTitle: string;
+  ha360BannerHint: string;
+  ha360UploadFileBtn: string;
+  ha360PasteBtn: string;
+  ha360PastePlaceholder: string;
+  ha360ParseFillBtn: string;
+  ha360MatchedPrefix: string;
+  ha360NoMatchError: string;
+  doctorInboxTitle: string;
+  doctorInboxDesc: string;
+  clinicDeskPrivacyBadge: string;
+  allClinicsLabel: string;
+  doctorTabArrived: string;
+  doctorTabInLab: string;
+  doctorTabSeen: string;
+  doctorSearchPlaceholder: string;
+  doctorInboxEmpty: string;
+  doctorStatusArrived: string;
+  doctorStatusCalledIn: string;
+  doctorStatusInLab: string;
+  doctorStatusSeen: string;
+  callPatientInBtn: string;
+  viewClinicalResultsBtn: string;
+  markSeenBtn: string;
+  managerReportTitle: string;
+  sendToManagerBtn: string;
+  presetToday: string;
+  presetYesterday: string;
+  presetLast7Days: string;
+  presetLast30Days: string;
+  allShiftsLabel: string;
+  metricTotalTests: string;
+  metricTotalOrders: string;
+  metricTotalRevenue: string;
+  metricPaidExempt: string;
+  shiftBreakdownTitle: string;
+  colShift: string;
+  colTotal: string;
+  testsPerformedTitle: string;
+  dailyActivityTitle: string;
+  managerNoDataInRange: string;
+  shiftMorningShort: string;
+  shiftEveningShort: string;
+  shiftNightShort: string;
+  shiftsSettingsTitle: string;
+  shiftsSettingsDesc: string;
+  saveShiftsBtn: string;
+  savedLabel: string;
+  managerPhoneLabel: string;
+  managerPhoneHint: string;
+  clinicsSettingsTitle: string;
+  clinicsSettingsDesc: string;
+  clinicAddEnPlaceholder: string;
+  clinicAddArPlaceholder: string;
 
   // Collection tabs
   tabPriceCheck: string;
@@ -245,9 +307,71 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     todayLabel: 'Today',
     navCollection: 'Collection',
     navBench: 'Bench',
+    navDoctors: 'Doctors',
+    navManager: 'Manager',
     navReadyBoard: 'Ready Board',
     catalogBtn: 'Settings',
     lockBtn: 'Lock',
+    roleManagerBadge: 'Manager (Read-Only)',
+    roleDoctorBadge: 'Doctor / Clinic',
+    clinicLabel: 'Clinic / Ward',
+    doctorNameLabel: 'Doctor Name (Optional)',
+    doctorNamePlaceholder: 'e.g. Dr. Ahmed',
+    sendToDoctorBtn: "Send to Doctor's Office",
+    ha360BannerTitle: 'ACON Mission HA-360 CBC',
+    ha360BannerHint: 'Import USB OTG file (.hl7/.csv/.txt) or enter values in printout order',
+    ha360UploadFileBtn: 'USB / File',
+    ha360PasteBtn: 'Paste HL7',
+    ha360PastePlaceholder: 'Paste HA-360 HL7 OBX lines, CSV, or text (e.g. WBC 7.4, HGB 13.5, PLT 240)...',
+    ha360ParseFillBtn: 'Parse & Fill CBC',
+    ha360MatchedPrefix: 'Filled fields from HA-360:',
+    ha360NoMatchError: 'No HA-360 CBC parameters recognized in that text/file.',
+    doctorInboxTitle: 'Doctor & Clinic Inbox',
+    doctorInboxDesc: 'Clinic desk sees arrivals to call patients in; doctors click to open clinical results.',
+    clinicDeskPrivacyBadge: 'Results Hidden on Queue',
+    allClinicsLabel: 'All Clinics',
+    doctorTabArrived: 'Arrived',
+    doctorTabInLab: 'In Lab',
+    doctorTabSeen: 'Seen',
+    doctorSearchPlaceholder: 'Search #001, patient, or doctor...',
+    doctorInboxEmpty: 'No orders in this clinic queue yet.',
+    doctorStatusArrived: 'Result Arrived',
+    doctorStatusCalledIn: 'Called In',
+    doctorStatusInLab: 'In Lab',
+    doctorStatusSeen: 'Seen / Delivered',
+    callPatientInBtn: 'Call Patient In',
+    viewClinicalResultsBtn: 'View Results (Doctor)',
+    markSeenBtn: 'Mark Seen',
+    managerReportTitle: 'Lab Manager Activity & 3-Shift Report',
+    sendToManagerBtn: 'Send to Manager',
+    presetToday: 'Today',
+    presetYesterday: 'Yesterday',
+    presetLast7Days: 'Last 7 Days',
+    presetLast30Days: 'Last 30 Days',
+    allShiftsLabel: 'All 3 Shifts',
+    metricTotalTests: 'Tests Done',
+    metricTotalOrders: 'Orders',
+    metricTotalRevenue: 'Revenue (SDG)',
+    metricPaidExempt: 'Paid / Exempt',
+    shiftBreakdownTitle: '3-Shift Breakdown',
+    colShift: 'Shift',
+    colTotal: 'Total',
+    testsPerformedTitle: 'Tests Performed (Per Shift & Total)',
+    dailyActivityTitle: 'Day-by-Day Activity',
+    managerNoDataInRange: 'No lab activity recorded in this date range.',
+    shiftMorningShort: 'Morn',
+    shiftEveningShort: 'Eve',
+    shiftNightShort: 'Night',
+    shiftsSettingsTitle: '3-Shift Schedule (24h)',
+    shiftsSettingsDesc: 'Orders and completed tests are automatically grouped into these 3 shifts for the Manager Report.',
+    saveShiftsBtn: 'Save Shifts',
+    savedLabel: 'Saved',
+    managerPhoneLabel: 'Lab Manager WhatsApp Number',
+    managerPhoneHint: 'Optional (with country code, e.g. +249...). Used by the "Send to Manager" button.',
+    clinicsSettingsTitle: 'Hospital Clinics & Wards',
+    clinicsSettingsDesc: 'Staff assign each check-in to one of these clinics so results route directly to the Doctor Inbox.',
+    clinicAddEnPlaceholder: 'Clinic (EN)',
+    clinicAddArPlaceholder: 'العيادة (عربي)',
 
     tabPriceCheck: 'Price Check',
     tabPaidCheckIn: 'Paid Check-In',
@@ -394,7 +518,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     syncApiKeyLabel: 'Firebase Web API Key (Public Config)',
     syncFirebaseUrlLabel: 'Firebase Realtime Database URL',
     syncFirebaseHint:
-      'Protected by firebase/database.rules.json (/allowed_staff UID allowlist) and isolated /ready_board node.',
+      'Protected by firebase/database.rules.json (/allowed_staff, /allowed_managers read-only, /allowed_doctors clinic inbox).',
     syncLabIdLabel: 'Lab Room / Branch ID',
     syncStatusLocal: 'Offline-First',
     syncStatusAuthRequired: 'Staff Login',
@@ -476,9 +600,71 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     todayLabel: 'اليوم',
     navCollection: 'الاستقبال',
     navBench: 'المعمل',
+    navDoctors: 'العيادات',
+    navManager: 'المدير',
     navReadyBoard: 'شاشة الجاهز',
     catalogBtn: 'الإعدادات',
     lockBtn: 'قفل',
+    roleManagerBadge: 'مدير المعمل (قراءة فقط)',
+    roleDoctorBadge: 'طبيب / عيادة',
+    clinicLabel: 'العيادة / القسم المحوّل',
+    doctorNameLabel: 'اسم الطبيب (اختياري)',
+    doctorNamePlaceholder: 'مثال: د. أحمد',
+    sendToDoctorBtn: 'إرسال لعيادة الطبيب',
+    ha360BannerTitle: 'جهاز CBC — ACON Mission HA-360',
+    ha360BannerHint: 'استورد ملف USB OTG (.hl7/.csv/.txt) أو أدخل القيم بترتيب ورقة الجهاز',
+    ha360UploadFileBtn: 'ملف / USB',
+    ha360PasteBtn: 'لصق HL7',
+    ha360PastePlaceholder: 'ألصق أسطر HL7 OBX أو CSV أو نص الجهاز (مثال: WBC 7.4, HGB 13.5, PLT 240)...',
+    ha360ParseFillBtn: 'تحليل وتعبئة CBC',
+    ha360MatchedPrefix: 'تمت تعبئة حقول HA-360:',
+    ha360NoMatchError: 'لم يتم التعرف على قيم HA-360 في الملف أو النص.',
+    doctorInboxTitle: 'صندوق الأطباء والعيادات',
+    doctorInboxDesc: 'يرى مكتب العيادة وصول النتيجة لمناداة المريض، ويفتح الطبيب النتائج السريرية بضغطة زر.',
+    clinicDeskPrivacyBadge: 'النتائج مخفية عن قائمة الاستقبال',
+    allClinicsLabel: 'كل العيادات',
+    doctorTabArrived: 'وصلت',
+    doctorTabInLab: 'بالمعمل',
+    doctorTabSeen: 'تم الاطلاع',
+    doctorSearchPlaceholder: 'ابحث برقم #001 أو الاسم أو الطبيب...',
+    doctorInboxEmpty: 'لا توجد طلبات في قائمة هذه العيادة حالياً.',
+    doctorStatusArrived: 'النتيجة جاهزة',
+    doctorStatusCalledIn: 'تمت المناداة',
+    doctorStatusInLab: 'قيد الفحص',
+    doctorStatusSeen: 'تم التسليم/الاطلاع',
+    callPatientInBtn: 'مناداة المريض للعيادة',
+    viewClinicalResultsBtn: 'عرض النتيجة (للطبيب)',
+    markSeenBtn: 'تم الاطلاع',
+    managerReportTitle: 'تقرير مدير المعمل والورديات الثلاث',
+    sendToManagerBtn: 'إرسال لمدير المعمل',
+    presetToday: 'اليوم',
+    presetYesterday: 'أمس',
+    presetLast7Days: 'آخر 7 أيام',
+    presetLast30Days: 'آخر 30 يوماً',
+    allShiftsLabel: 'كل الورديات (3)',
+    metricTotalTests: 'الفحوصات المكتملة',
+    metricTotalOrders: 'الطلبات',
+    metricTotalRevenue: 'الإيراد (ج.س)',
+    metricPaidExempt: 'مدفوع / معفى',
+    shiftBreakdownTitle: 'ملخص الورديات الثلاث',
+    colShift: 'الوردية',
+    colTotal: 'الإجمالي',
+    testsPerformedTitle: 'الفحوصات المنفذة (حسب الوردية والإجمالي)',
+    dailyActivityTitle: 'النشاط اليومي حسب التاريخ',
+    managerNoDataInRange: 'لا توجد فحوصات مسجلة في هذه الفترة.',
+    shiftMorningShort: 'صباح',
+    shiftEveningShort: 'مساء',
+    shiftNightShort: 'ليل',
+    shiftsSettingsTitle: 'مواعيد الورديات الثلاث (24 ساعة)',
+    shiftsSettingsDesc: 'يتم تصنيف الطلبات والفحوصات تلقائياً في تقرير المدير حسب هذه الورديات.',
+    saveShiftsBtn: 'حفظ الورديات',
+    savedLabel: 'تم الحفظ',
+    managerPhoneLabel: 'رقم واتساب مدير المعمل',
+    managerPhoneHint: 'اختياري (مع رمز الدولة مثل 249+...). يُستخدم لزر «إرسال لمدير المعمل».',
+    clinicsSettingsTitle: 'عيادات وأقسام المستشفى',
+    clinicsSettingsDesc: 'يختار الاستقبال العيادة المحوّلة عند التسجيل لتصل النتيجة مباشرة لصندوق الطبيب.',
+    clinicAddEnPlaceholder: 'Clinic (EN)',
+    clinicAddArPlaceholder: 'العيادة (عربي)',
 
     tabPriceCheck: 'حساب السعر',
     tabPaidCheckIn: 'تسجيل مدفوع',
@@ -625,7 +811,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     syncApiKeyLabel: 'مفتاح واجهة الويب (Firebase Web API Key)',
     syncFirebaseUrlLabel: 'رابط قاعدة بيانات Firebase Realtime',
     syncFirebaseHint:
-      'محمي بقواعد firebase/database.rules.json (قائمة الموظفين /allowed_staff) ومسار /ready_board المعزول.',
+      'محمي بقواعد firebase/database.rules.json (قوائم /allowed_staff و /allowed_managers و /allowed_doctors).',
     syncLabIdLabel: 'معرّف المعمل / الفرع',
     syncStatusLocal: 'محلي بدون إنترنت',
     syncStatusAuthRequired: 'تسجيل دخول',

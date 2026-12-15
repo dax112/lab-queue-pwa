@@ -4,22 +4,56 @@
     ".write": false,
     "allowed_staff": {
       ".read": false,
-      ".write": false
+      ".write": false,
+      "$labId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid"
+        }
+      }
+    },
+    "allowed_managers": {
+      ".read": false,
+      ".write": false,
+      "$labId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid"
+        }
+      }
+    },
+    "allowed_doctors": {
+      ".read": false,
+      ".write": false,
+      "$labId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid"
+        }
+      }
     },
     "labs": {
       "$labId": {
         "orders": {
-          ".read": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true",
+          ".read": "auth != null && (root.child('allowed_staff').child($labId).child(auth.uid).val() === true || root.child('allowed_managers').child($labId).child(auth.uid).val() === true || root.child('allowed_doctors').child($labId).child(auth.uid).val() === true)",
           "$workDate": {
-            ".indexOn": ["lab_number", "status"],
+            ".indexOn": ["lab_number", "status", "clinic_id"],
             "$orderId": {
               ".write": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true && newData.exists() && (!data.exists() || data.child('status').val() !== 'DELIVERED')",
-              ".validate": "newData.hasChildren(['id', 'work_date', 'lab_number', 'patient_name', 'sex', 'total_paid', 'is_exempt', 'status', 'created_at']) && newData.child('id').val() === $orderId && newData.child('work_date').val() === $workDate && newData.child('lab_number').isNumber() && newData.child('lab_number').val() > 0 && newData.child('patient_name').isString() && newData.child('patient_name').val().length > 0 && newData.child('patient_name').val().length <= 120 && (newData.child('sex').val() === 'M' || newData.child('sex').val() === 'F' || newData.child('sex').val() === '') && newData.child('total_paid').isNumber() && newData.child('total_paid').val() >= 0 && newData.child('is_exempt').isBoolean() && (newData.child('status').val() === 'COLLECTED' || newData.child('status').val() === 'COMPLETE' || newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED') && newData.child('created_at').isString() && (!data.exists() || (newData.child('lab_number').val() === data.child('lab_number').val() && newData.child('created_at').val() === data.child('created_at').val() && (data.child('status').val() === 'COLLECTED' || (data.child('status').val() === 'COMPLETE' && (newData.child('status').val() === 'COMPLETE' || newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED')) || (data.child('status').val() === 'READY' && (newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED')))))"
+              ".validate": "newData.hasChildren(['id', 'work_date', 'lab_number', 'patient_name', 'sex', 'total_paid', 'is_exempt', 'status', 'created_at']) && newData.child('id').val() === $orderId && newData.child('work_date').val() === $workDate && newData.child('lab_number').isNumber() && newData.child('lab_number').val() > 0 && newData.child('patient_name').isString() && newData.child('patient_name').val().length > 0 && newData.child('patient_name').val().length <= 120 && (newData.child('sex').val() === 'M' || newData.child('sex').val() === 'F' || newData.child('sex').val() === '') && (!newData.child('clinic_id').exists() || (newData.child('clinic_id').isString() && newData.child('clinic_id').val().length <= 60)) && (!newData.child('doctor_name').exists() || (newData.child('doctor_name').isString() && newData.child('doctor_name').val().length <= 80)) && (!newData.child('called_in_at').exists() || (newData.child('called_in_at').isString() && newData.child('called_in_at').val().length <= 40)) && newData.child('total_paid').isNumber() && newData.child('total_paid').val() >= 0 && newData.child('is_exempt').isBoolean() && (newData.child('status').val() === 'COLLECTED' || newData.child('status').val() === 'COMPLETE' || newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED') && newData.child('created_at').isString() && (!data.exists() || (newData.child('lab_number').val() === data.child('lab_number').val() && newData.child('created_at').val() === data.child('created_at').val() && (data.child('status').val() === 'COLLECTED' || (data.child('status').val() === 'COMPLETE' && (newData.child('status').val() === 'COMPLETE' || newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED')) || (data.child('status').val() === 'READY' && (newData.child('status').val() === 'READY' || newData.child('status').val() === 'DELIVERED')))))",
+              "called_in_at": {
+                ".write": "auth != null && root.child('allowed_doctors').child($labId).child(auth.uid).val() === true && data.parent().exists() && data.parent().child('status').val() !== 'DELIVERED' && newData.exists()",
+                ".validate": "newData.isString() && newData.val().length <= 40"
+              },
+              "delivered_at": {
+                ".write": "auth != null && root.child('allowed_doctors').child($labId).child(auth.uid).val() === true && data.parent().exists() && (data.parent().child('status').val() === 'COMPLETE' || data.parent().child('status').val() === 'READY') && newData.exists()",
+                ".validate": "newData.isString() && newData.val().length <= 40"
+              },
+              "status": {
+                ".write": "auth != null && root.child('allowed_doctors').child($labId).child(auth.uid).val() === true && data.parent().exists() && (data.parent().child('status').val() === 'COMPLETE' || data.parent().child('status').val() === 'READY') && newData.val() === 'DELIVERED'"
+              }
             }
           }
         },
         "order_tests": {
-          ".read": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true",
+          ".read": "auth != null && (root.child('allowed_staff').child($labId).child(auth.uid).val() === true || root.child('allowed_managers').child($labId).child(auth.uid).val() === true || root.child('allowed_doctors').child($labId).child(auth.uid).val() === true)",
           "$workDate": {
             ".indexOn": ["order_id", "section", "status"],
             "$orderTestId": {
@@ -29,27 +63,11 @@
           }
         },
         "tests_catalog": {
-          ".read": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true",
+          ".read": "auth != null && (root.child('allowed_staff').child($labId).child(auth.uid).val() === true || root.child('allowed_managers').child($labId).child(auth.uid).val() === true || root.child('allowed_doctors').child($labId).child(auth.uid).val() === true)",
           ".indexOn": ["section", "active"],
           "$testId": {
             ".write": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true && newData.exists()",
             ".validate": "newData.hasChildren(['id', 'name_en', 'name_ar', 'section', 'price_sdg', 'active', 'result_type']) && newData.child('id').val() === $testId && newData.child('name_en').isString() && newData.child('name_ar').isString() && newData.child('price_sdg').isNumber() && newData.child('price_sdg').val() >= 0 && newData.child('active').isBoolean() && (newData.child('result_type').val() === 'qualitative' || newData.child('result_type').val() === 'numeric' || newData.child('result_type').val() === 'panel')"
-          }
-        },
-        "ready_board": {
-          ".read": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true",
-          "$labNumber": {
-            ".write": "auth != null && root.child('allowed_staff').child($labId).child(auth.uid).val() === true",
-            ".validate": "newData.hasChildren(['status', 'updated_at']) && newData.child('status').val() === 'READY' && newData.child('updated_at').isString() && newData.child('updated_at').val().length <= 40",
-            "status": {
-              ".validate": "newData.val() === 'READY'"
-            },
-            "updated_at": {
-              ".validate": "newData.isString() && newData.val().length <= 40"
-            },
-            "$other": {
-              ".validate": false
-            }
           }
         },
         "$other": {

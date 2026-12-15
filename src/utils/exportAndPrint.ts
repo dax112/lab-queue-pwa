@@ -26,6 +26,10 @@ export function buildPlainTextReport(
   lines.push(
     `${lang === 'ar' ? 'المريض' : 'Patient'}: ${order.patient_name}${demo ? ` (${demo})` : ''}`
   );
+  if (order.clinic_id || order.doctor_name) {
+    const clinicPart = [order.clinic_id, order.doctor_name].filter(Boolean).join(' • ');
+    lines.push(`${lang === 'ar' ? 'العيادة / الطبيب' : 'Clinic / Doctor'}: ${clinicPart}`);
+  }
   if (order.receipt_no) {
     lines.push(`${lang === 'ar' ? 'الإيصال' : 'Receipt #'}: ${order.receipt_no}`);
   }

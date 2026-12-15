@@ -266,14 +266,27 @@ export const SEED_TESTS_CATALOG: TestCatalogItem[] = [
   },
   {
     id: 'cbc',
-    name_en: 'CBC',
-    name_ar: 'صورة دم كاملة',
+    name_en: 'CBC (Mission HA-360)',
+    name_ar: 'صورة دم كاملة (HA-360)',
     section: 'hematology',
     price_sdg: 8000,
     active: true,
     result_type: 'panel',
     panel_mode: 'fields',
-    sub_fields: ['WBC', 'RBC', 'Hb (g/dL)', 'HCT (%)', 'PLT', 'Neut%', 'Lymph%']
+    sub_fields: [
+      'WBC (10^9/L)',
+      'LYM% (%)',
+      'MID% (%)',
+      'GRA% (%)',
+      'RBC (10^12/L)',
+      'HGB (g/dL)',
+      'HCT (%)',
+      'MCV (fL)',
+      'MCH (pg)',
+      'MCHC (g/dL)',
+      'RDW-CV (%)',
+      'PLT (10^9/L)'
+    ]
   },
   {
     id: 'rbg',

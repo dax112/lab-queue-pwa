@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Check, CheckCircle2, Pencil, Zap } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, CheckCircle2, FileUp, Pencil, Upload, Zap } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { saveOrderTestResult } from '../repositories/orderRepository';
 import type {
@@ -9,6 +9,13 @@ import type {
   SaveOrderTestResultOutcome,
   TestCatalogItem
 } from '../types/lab';
+import {
+  evaluateHa360FieldFlag,
+  evaluateHa360PanelFlag,
+  getHa360RangeText,
+  isCbcHa360Panel,
+  parseHa360ImportText
+} from '../utils/ha360Parser';
 import {
   evaluateNumericFlag,
   evaluateQualitativeFlag,
@@ -52,6 +59,23 @@ export function ResultEntryCard({
   // Panel state (both qualitative & fields)
   const [panelValues, setPanelValues] = useState<Record<string, string>>(() =>
     catalogItem.result_type === 'panel' ? parsePanelResult(orderTest.result_value) : {}
+  );
+  const [showHa360Importer, setShowHa360Importer] = useState(false);
+  const [ha360PasteText, setHa360PasteText] = useState('');
+  const [ha360StatusMsg, setHa360StatusMsg] = useState<string | null>(null);
+  const ha360FileRef = useRef<HTMLInputElement | null>(null);
+
+  const isHa360Cbc = useMemo(
+    () =>
+      catalogItem.result_type === 'panel' &&
+      catalogItem.panel_mode !== 'qualitative' &&
+      isCbcHa360Panel(catalogItem.id, catalogItem.sub_fields),
+    [catalogItem.id, catalogItem.result_type, catalogItem.panel_mode, catalogItem.sub_fields]
+  );
+
+  const liveHa360Flag = useMemo(
+    () => (isHa360Cbc ? evaluateHa360PanelFlag(panelValues, order.sex) : ''),
+    [isHa360Cbc, panelValues, order.sex]
   );
 
   // Keep local state in sync when orderTest changes externally or reopens
@@ -176,7 +200,41 @@ export function ResultEntryCard({
       setErrorMsg(t.panelFillAtLeastOne);
       return;
     }
-    await commitSave(serializePanelResult(panelValues), '');
+    const panelFlag: ResultFlag = isHa360Cbc
+      ? evaluateHa360PanelFlag(panelValues, order.sex)
+      : '';
+    await commitSave(serializePanelResult(panelValues), panelFlag);
+  };
+
+  const applyHa360Text = (raw: string) => {
+    const targetFields = catalogItem.sub_fields ?? [];
+    const parsed = parseHa360ImportText(raw, targetFields);
+    if (parsed.matchedCount === 0) {
+      setHa360StatusMsg(t.ha360NoMatchError);
+      return;
+    }
+    setPanelValues((prev) => ({ ...prev, ...parsed.values }));
+    setHa360StatusMsg(
+      `${t.ha360MatchedPrefix} ${parsed.matchedCount}/${targetFields.length} (${parsed.format.toUpperCase()})`
+    );
+    setShowHa360Importer(false);
+    setHa360PasteText('');
+    setErrorMsg(null);
+  };
+
+  const handleHa360FileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      applyHa360Text(text);
+    } catch {
+      setHa360StatusMsg(t.ha360NoMatchError);
+    } finally {
+      if (ha360FileRef.current) {
+        ha360FileRef.current.value = '';
+      }
+    }
   };
 
   const getOptionButtonStyle = (option: string, isSelected: boolean): string => {
@@ -230,20 +288,29 @@ export function ResultEntryCard({
                   const subFlag =
                     catalogItem.panel_mode === 'qualitative'
                       ? evaluateQualitativeFlag(subVal, catalogItem)
-                      : '';
+                      : isHa360Cbc
+                        ? evaluateHa360FieldFlag(subKey, subVal, order.sex)
+                        : '';
                   return (
                     <span
                       key={subKey}
                       className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold ${
-                        subFlag === 'REACTIVE'
+                        subFlag === 'REACTIVE' || subFlag === 'HIGH'
                           ? 'border-rose-300 bg-rose-100 text-rose-900'
-                          : subFlag === 'INVALID'
-                            ? 'border-amber-300 bg-amber-100 text-amber-950'
-                            : 'border-slate-200 bg-white text-slate-800'
+                          : subFlag === 'LOW'
+                            ? 'border-sky-300 bg-sky-100 text-sky-900'
+                            : subFlag === 'INVALID'
+                              ? 'border-amber-300 bg-amber-100 text-amber-950'
+                              : 'border-slate-200 bg-white text-slate-800'
                       }`}
                     >
                       <span className="text-slate-500">{subKey}:</span>
                       <span className="font-bold">{subVal}</span>
+                      {(subFlag === 'HIGH' || subFlag === 'LOW') && (
+                        <span className="text-[10px] font-black">
+                          {subFlag === 'HIGH' ? '↑' : '↓'}
+                        </span>
+                      )}
                     </span>
                   );
                 })}
@@ -323,6 +390,7 @@ export function ResultEntryCard({
             catalogItem.panel_mode === 'qualitative' && (
               <ResultFlagBadge flag={liveQualPanelFlag} />
             )}
+          {isHa360Cbc && <ResultFlagBadge flag={liveHa360Flag} />}
           {orderTest.status === 'DONE' && (
             <button
               type="button"
@@ -477,9 +545,83 @@ export function ResultEntryCard({
           </div>
         )}
 
-      {/* TYPE 3B: Numeric / Mixed Fields Panel (RFT, Electrolytes, LFT+E, CBC, Stool, Urine) */}
+      {/* TYPE 3B: Numeric / Mixed Fields Panel (RFT, Electrolytes, LFT+E, CBC HA-360, Stool, Urine) */}
       {catalogItem.result_type === 'panel' && catalogItem.panel_mode !== 'qualitative' && (
         <form onSubmit={handleSaveFieldsPanel} className="space-y-3">
+          {isHa360Cbc && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-indigo-950">
+                    {t.ha360BannerTitle}
+                  </p>
+                  <p className="text-[11px] text-indigo-800/80">{t.ha360BannerHint}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={ha360FileRef}
+                    type="file"
+                    accept=".hl7,.txt,.csv,.dat,text/plain,text/csv"
+                    onChange={handleHa360FileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => ha360FileRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-indigo-700 px-2.5 text-[11px] font-extrabold text-white transition hover:bg-indigo-800 active:scale-95"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{t.ha360UploadFileBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHa360Importer((prev) => !prev)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 text-[11px] font-bold text-indigo-900 transition hover:bg-indigo-100 active:scale-95"
+                  >
+                    <FileUp className="h-3.5 w-3.5" />
+                    <span>{t.ha360PasteBtn}</span>
+                  </button>
+                </div>
+              </div>
+
+              {showHa360Importer && (
+                <div className="mt-2.5 space-y-2 border-t border-indigo-200 pt-2.5">
+                  <textarea
+                    rows={4}
+                    dir="ltr"
+                    value={ha360PasteText}
+                    onChange={(e) => setHa360PasteText(e.target.value)}
+                    placeholder={t.ha360PastePlaceholder}
+                    className="w-full rounded-lg border border-indigo-300 bg-white p-2 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowHa360Importer(false)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600"
+                    >
+                      {t.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!ha360PasteText.trim()}
+                      onClick={() => applyHa360Text(ha360PasteText)}
+                      className="rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-extrabold text-white disabled:opacity-40"
+                    >
+                      {t.ha360ParseFillBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {ha360StatusMsg && (
+                <p className="mt-1.5 text-[11px] font-bold text-indigo-900">
+                  {ha360StatusMsg}
+                </p>
+              )}
+            </div>
+          )}
+
           <div
             className={`grid gap-2 ${
               numericPanel ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'
@@ -488,14 +630,36 @@ export function ResultEntryCard({
             {subFields.map((field) => {
               const presets = numericPanel ? [] : getFieldQuickPresets(field);
               const val = panelValues[field] ?? '';
+              const fieldFlag = isHa360Cbc
+                ? evaluateHa360FieldFlag(field, val, order.sex)
+                : '';
+              const rangeHint = isHa360Cbc ? getHa360RangeText(field, order.sex) : '';
               return (
                 <div
                   key={field}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-2"
+                  className={`rounded-xl border p-2 ${
+                    fieldFlag === 'HIGH'
+                      ? 'border-rose-300 bg-rose-50/70'
+                      : fieldFlag === 'LOW'
+                        ? 'border-sky-300 bg-sky-50/70'
+                        : 'border-slate-200 bg-slate-50/70'
+                  }`}
                 >
-                  <label className="mb-1 block truncate text-[11px] font-bold text-slate-700">
-                    {field}
-                  </label>
+                  <div className="mb-1 flex items-center justify-between gap-1">
+                    <label className="truncate text-[11px] font-bold text-slate-700">
+                      {field}
+                    </label>
+                    {fieldFlag === 'HIGH' && (
+                      <span className="shrink-0 rounded bg-rose-600 px-1 py-0.5 text-[9px] font-black text-white">
+                        HIGH
+                      </span>
+                    )}
+                    {fieldFlag === 'LOW' && (
+                      <span className="shrink-0 rounded bg-sky-600 px-1 py-0.5 text-[9px] font-black text-white">
+                        LOW
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     inputMode={numericPanel ? 'decimal' : 'text'}
@@ -510,6 +674,11 @@ export function ResultEntryCard({
                     }
                     className="h-10 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
                   />
+                  {rangeHint && (
+                    <p className="mt-0.5 text-[10px] font-semibold text-slate-500" dir="ltr">
+                      Ref: {rangeHint}
+                    </p>
+                  )}
 
                   {presets.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap gap-1">

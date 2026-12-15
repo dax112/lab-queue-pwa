@@ -117,6 +117,15 @@ export function Header({
                 {t.appName}
               </h1>
               {renderSyncPill()}
+              {syncSnapshot.mode === 'firebase' &&
+                syncSnapshot.authUser &&
+                syncSnapshot.userRole !== 'staff' && (
+                  <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-indigo-800 ring-1 ring-indigo-200">
+                    {syncSnapshot.userRole === 'manager'
+                      ? t.roleManagerBadge
+                      : t.roleDoctorBadge}
+                  </span>
+                )}
             </div>
             <p className="truncate text-xs text-slate-500">
               {workDate} • {t.todayLabel}:{' '}

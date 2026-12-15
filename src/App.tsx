@@ -4,29 +4,35 @@ import { BenchScreen } from './components/BenchScreen';
 import { BottomNav } from './components/BottomNav';
 import { CatalogDrawer } from './components/CatalogDrawer';
 import { CollectionScreen } from './components/CollectionScreen';
+import { DoctorInboxScreen } from './components/DoctorInboxScreen';
 import { Header } from './components/Header';
+import { ManagerReportScreen } from './components/ManagerReportScreen';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { PrintCardModal } from './components/PrintCardModal';
-import { ReadyBoardScreen } from './components/ReadyBoardScreen';
 import { StaffLoginModal } from './components/StaffLoginModal';
 import { initDatabase } from './db/initDb';
 import { db } from './db/schema';
 import { LanguageProvider } from './i18n/LanguageContext';
 import {
+  getClinicsList,
   getDataMinimization,
   getEnvFirebaseDefaults,
   getLabDisplayName,
+  getManagerPhone,
+  getShiftSchedule,
   getStaffPin,
   getSyncConfig
 } from './repositories/settingsRepository';
 import { syncManager, type SyncSnapshot } from './sync/syncAdapter';
 import type {
   AppScreen,
-  ReadyBoardItem,
+  ClinicOption,
+  ShiftDefinition,
   SyncConfig,
   TestCatalogItem
 } from './types/lab';
 import { getLocalWorkDate } from './utils/format';
+import { DEFAULT_CLINICS, DEFAULT_SHIFTS } from './utils/shiftsAndClinics';
 
 function LabFlowShell() {
   const [dbReady, setDbReady] = useState(false);
@@ -37,13 +43,15 @@ function LabFlowShell() {
   const [printOrderId, setPrintOrderId] = useState<string | null>(null);
   const [staffPin, setStaffPinState] = useState<string | null>(null);
   const [labDisplayName, setLabDisplayNameState] = useState<string>('');
+  const [shifts, setShiftsState] = useState<ShiftDefinition[]>(DEFAULT_SHIFTS);
+  const [clinics, setClinicsState] = useState<ClinicOption[]>(DEFAULT_CLINICS);
+  const [managerPhone, setManagerPhoneState] = useState<string>('');
   const [syncConfig, setSyncConfigState] = useState<SyncConfig | null>(null);
   const [dataMinimization, setDataMinimizationState] = useState<boolean>(false);
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot>(() =>
     syncManager.getSnapshot()
   );
   const [isLocked, setIsLocked] = useState(false);
-  const [pendingExitFromBoard, setPendingExitFromBoard] = useState(false);
   const [workDate, setWorkDate] = useState<string>(() => getLocalWorkDate());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -54,22 +62,45 @@ function LabFlowShell() {
     return syncManager.subscribe(setSyncSnapshot);
   }, []);
 
-  // Initialize & seed IndexedDB once, then load local screen-lock PIN, lab header, and locked-down Firebase sync
+  // Automatically direct read-only Managers and Doctors to their dedicated screen
+  useEffect(() => {
+    if (syncSnapshot.userRole === 'manager' && activeScreen !== 'manager') {
+      setActiveScreen('manager');
+    } else if (syncSnapshot.userRole === 'doctor' && activeScreen !== 'doctors') {
+      setActiveScreen('doctors');
+    }
+  }, [syncSnapshot.userRole, activeScreen]);
+
+  // Initialize & seed IndexedDB once, then load settings and locked-down Firebase sync
   useEffect(() => {
     let active = true;
     initDatabase()
       .then(async () => {
-        const [savedPin, savedLabName, savedSync, savedMinimize] = await Promise.all([
+        const [
+          savedPin,
+          savedLabName,
+          savedSync,
+          savedMinimize,
+          savedShifts,
+          savedClinics,
+          savedManagerPhone
+        ] = await Promise.all([
           getStaffPin(),
           getLabDisplayName(),
           getSyncConfig(),
-          getDataMinimization()
+          getDataMinimization(),
+          getShiftSchedule(),
+          getClinicsList(),
+          getManagerPhone()
         ]);
         if (!active) return;
         setStaffPinState(savedPin);
         setLabDisplayNameState(savedLabName);
         setSyncConfigState(savedSync);
         setDataMinimizationState(savedMinimize);
+        setShiftsState(savedShifts);
+        setClinicsState(savedClinics);
+        setManagerPhoneState(savedManagerPhone);
         if (savedPin) {
           setIsLocked(true);
         }
@@ -161,33 +192,6 @@ function LabFlowShell() {
     [todaysOrders]
   );
 
-  // Build privacy-isolated ReadyBoardItem[] (`lab_number` + `updated_at` ONLY — zero `patient_name`)
-  const readyBoardItems = useMemo<ReadyBoardItem[]>(() => {
-    const deliveredNumbers = new Set<number>();
-    const byNumber = new Map<number, ReadyBoardItem>();
-
-    for (const order of todaysOrders) {
-      if (order.status === 'DELIVERED') {
-        deliveredNumbers.add(order.lab_number);
-      } else if (order.status === 'READY') {
-        byNumber.set(order.lab_number, {
-          lab_number: order.lab_number,
-          status: 'READY',
-          updated_at: order.ready_at || order.created_at
-        });
-      }
-    }
-
-    for (const remoteItem of syncSnapshot.remoteReadyBoard) {
-      if (deliveredNumbers.has(remoteItem.lab_number)) continue;
-      if (!byNumber.has(remoteItem.lab_number)) {
-        byNumber.set(remoteItem.lab_number, remoteItem);
-      }
-    }
-
-    return Array.from(byNumber.values());
-  }, [todaysOrders, syncSnapshot.remoteReadyBoard]);
-
   const activePrintOrder = useMemo(
     () => (printOrderId ? todaysOrders.find((o) => o.id === printOrderId) ?? null : null),
     [printOrderId, todaysOrders]
@@ -201,21 +205,8 @@ function LabFlowShell() {
     [activePrintOrder, todaysOrderTests]
   );
 
-  const handleExitReadyBoard = () => {
-    if (staffPin) {
-      setPendingExitFromBoard(true);
-      setIsLocked(true);
-    } else {
-      setActiveScreen('bench');
-    }
-  };
-
   const handleUnlockPin = () => {
     setIsLocked(false);
-    if (pendingExitFromBoard) {
-      setPendingExitFromBoard(false);
-      setActiveScreen('bench');
-    }
   };
 
   const handleSyncConfigUpdated = async (nextConfig: SyncConfig | null) => {
@@ -252,33 +243,6 @@ function LabFlowShell() {
     );
   }
 
-  // Screen 4: Public Ready Board takes over the full viewport (numbers ONLY — zero Order PII passed)
-  if (activeScreen === 'ready_board') {
-    return (
-      <>
-        <ReadyBoardScreen
-          readyItems={readyBoardItems}
-          onExitToStaff={handleExitReadyBoard}
-        />
-
-        {isLocked && staffPin && (
-          <PinLockOverlay
-            expectedPin={staffPin}
-            onUnlock={handleUnlockPin}
-            onCancel={
-              pendingExitFromBoard
-                ? () => {
-                    setIsLocked(false);
-                    setPendingExitFromBoard(false);
-                  }
-                : undefined
-            }
-          />
-        )}
-      </>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Header
@@ -303,6 +267,7 @@ function LabFlowShell() {
         {activeScreen === 'collection' && (
           <CollectionScreen
             catalog={catalog}
+            clinics={clinics}
             todaysOrders={todaysOrders}
             todaysOrderTests={todaysOrderTests}
           />
@@ -311,20 +276,44 @@ function LabFlowShell() {
         {activeScreen === 'bench' && (
           <BenchScreen
             catalog={catalog}
+            clinics={clinics}
             todaysOrders={todaysOrders}
             todaysOrderTests={todaysOrderTests}
             onOpenPrintCard={(orderId) => setPrintOrderId(orderId)}
+          />
+        )}
+
+        {activeScreen === 'doctors' && (
+          <DoctorInboxScreen
+            catalog={catalog}
+            clinics={clinics}
+            todaysOrders={todaysOrders}
+            todaysOrderTests={todaysOrderTests}
+            labDisplayName={labDisplayName}
+            userRole={syncSnapshot.userRole}
+            onOpenPrintCard={(orderId) => setPrintOrderId(orderId)}
+          />
+        )}
+
+        {activeScreen === 'manager' && (
+          <ManagerReportScreen
+            workDate={workDate}
+            catalog={catalog}
+            shifts={shifts}
+            labDisplayName={labDisplayName}
+            managerPhone={managerPhone}
+            syncSnapshot={syncSnapshot}
           />
         )}
       </main>
 
       <BottomNav
         activeScreen={activeScreen}
+        userRole={syncSnapshot.userRole}
         pendingOrdersCount={pendingOrdersCount}
         readyHandOffCount={readyHandOffCount}
-        readyBoardCount={readyBoardItems.length}
+        doctorArrivedCount={readyHandOffCount}
         onSelectScreen={setActiveScreen}
-        onOpenCatalog={() => setCatalogOpen(true)}
       />
 
       <CatalogDrawer
@@ -335,6 +324,9 @@ function LabFlowShell() {
         todaysOrderTests={todaysOrderTests}
         staffPin={staffPin}
         labDisplayName={labDisplayName}
+        shifts={shifts}
+        clinics={clinics}
+        managerPhone={managerPhone}
         syncConfig={syncConfig}
         dataMinimization={dataMinimization}
         syncSnapshot={syncSnapshot}
@@ -343,6 +335,9 @@ function LabFlowShell() {
           if (!nextPin) setIsLocked(false);
         }}
         onLabNameUpdated={setLabDisplayNameState}
+        onShiftsUpdated={setShiftsState}
+        onClinicsUpdated={setClinicsState}
+        onManagerPhoneUpdated={setManagerPhoneState}
         onSyncConfigUpdated={handleSyncConfigUpdated}
         onDataMinimizationUpdated={handleDataMinimizationUpdated}
         onSyncNow={() => void syncManager.syncNow(workDate)}

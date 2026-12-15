@@ -30,7 +30,7 @@ export async function findDuplicateReceiptToday(
 
 /**
  * Atomically mints the next sequential daily Lab Number (#001, #002...) for today
- * and persists the parent order + all paid child order_tests.
+ * and persists the parent order + clinic/doctor assignment + all paid child order_tests.
  */
 export async function createPaidOrder(
   input: CreateOrderInput
@@ -64,12 +64,15 @@ export async function createPaidOrder(
       patient_name: trimmedName,
       age: input.age?.trim() || undefined,
       sex: input.sex,
+      clinic_id: input.clinic_id?.trim() || 'outpatient',
+      doctor_name: input.doctor_name?.trim() || undefined,
       receipt_no: input.is_exempt ? undefined : input.receipt_no?.trim() || undefined,
       total_paid: totalPaid,
       is_exempt: input.is_exempt,
       status: 'COLLECTED',
       created_at: nowIso,
       ready_at: null,
+      called_in_at: null,
       delivered_at: null,
       synced: false
     };
@@ -194,6 +197,32 @@ export async function updateOrderStatus(
         nextStatus === 'READY' ? existing.ready_at ?? nowIso : existing.ready_at ?? null,
       delivered_at:
         nextStatus === 'DELIVERED' ? nowIso : existing.delivered_at ?? null,
+      synced: false
+    };
+
+    await db.orders.put(nextOrder);
+    return nextOrder;
+  });
+
+  await syncAdapter.onOrderStatusChanged(updated);
+  return updated;
+}
+
+/**
+ * Records that the doctor's clinic desk called the patient into the consultation room.
+ */
+export async function markOrderCalledIn(orderId: string): Promise<Order> {
+  const nowIso = new Date().toISOString();
+
+  const updated = await db.transaction('rw', db.orders, async () => {
+    const existing = await db.orders.get(orderId);
+    if (!existing) {
+      throw new Error('Order not found.');
+    }
+
+    const nextOrder: Order = {
+      ...existing,
+      called_in_at: nowIso,
       synced: false
     };
 

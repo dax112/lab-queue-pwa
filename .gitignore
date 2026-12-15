@@ -10,3 +10,4 @@ dist-ssr
 *.key
 .netlify
 .DS_Store
+/SECURITY-AUDIT-????-??-??*

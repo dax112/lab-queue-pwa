@@ -5,7 +5,6 @@ import {
   goOnline,
   onValue,
   ref,
-  remove,
   set,
   update,
   type Database,
@@ -17,13 +16,13 @@ import type {
   Order,
   OrderStatus,
   OrderTest,
-  ReadyBoardItem,
   StaffAuthUser,
   SyncConfig,
   SyncOutboxEntity,
   SyncOutboxItem,
   SyncProvider,
-  TestCatalogItem
+  TestCatalogItem,
+  UserRole
 } from '../types/lab';
 import { formatLabNumber, getLocalWorkDate } from '../utils/format';
 import {
@@ -43,13 +42,13 @@ export type SyncStatus =
 export interface SyncSnapshot {
   mode: SyncProvider;
   status: SyncStatus;
+  userRole: UserRole;
   pendingOutboxCount: number;
   lastSyncedAt: string | null;
   realtimeConnected: boolean;
   lastError: string | null;
   authUser: StaffAuthUser | null;
   dataMinimization: boolean;
-  remoteReadyBoard: ReadyBoardItem[];
 }
 
 export type SyncStatusListener = (snapshot: SyncSnapshot) => void;
@@ -67,6 +66,7 @@ export interface SyncAdapter {
   onOrderStatusChanged(order: Order): Promise<void>;
   onCatalogUpdated(item: TestCatalogItem): Promise<void>;
   pullLatest(workDate?: string): Promise<void>;
+  pullDateRange(workDates: string[]): Promise<void>;
   syncNow(workDate?: string): Promise<void>;
 }
 
@@ -118,16 +118,6 @@ export function sanitizeFirebaseKey(raw: string): string {
     .replace(/[.#$[\]/\s]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return cleaned || 'default';
-}
-
-function formatReadyBoardKey(labNumber: number): string {
-  return String(Math.max(1, Math.floor(labNumber))).padStart(3, '0');
-}
-
-function parseReadyBoardKey(key: string): number | null {
-  if (!/^\d{1,6}$/.test(key)) return null;
-  const num = Number(key);
-  return Number.isInteger(num) && num > 0 ? num : null;
 }
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
@@ -194,11 +184,14 @@ async function mergeLocalOrder(
   await db.orders.put({
     ...incoming,
     patient_name: keepLocalIdentity ? existing.patient_name : incoming.patient_name,
+    clinic_id: incoming.clinic_id ?? existing.clinic_id,
+    doctor_name: incoming.doctor_name ?? existing.doctor_name,
     receipt_no: keepLocalIdentity
       ? existing.receipt_no
       : incoming.receipt_no ?? existing.receipt_no,
     status: keepLocalStatus ? existing.status : incoming.status,
     ready_at: incoming.ready_at ?? existing.ready_at ?? null,
+    called_in_at: incoming.called_in_at ?? existing.called_in_at ?? null,
     delivered_at: incoming.delivered_at ?? existing.delivered_at ?? null,
     synced: true
   });
@@ -267,13 +260,13 @@ export class LocalOnlySyncAdapter implements SyncAdapter {
     return {
       mode: 'local',
       status: 'local_only',
+      userRole: 'local',
       pendingOutboxCount: 0,
       lastSyncedAt: null,
       realtimeConnected: false,
       lastError: null,
       authUser: getCurrentStaffUser(),
-      dataMinimization: this.dataMinimization,
-      remoteReadyBoard: []
+      dataMinimization: this.dataMinimization
     };
   }
 
@@ -313,6 +306,10 @@ export class LocalOnlySyncAdapter implements SyncAdapter {
     // No-op in local-only mode.
   }
 
+  async pullDateRange(): Promise<void> {
+    // No-op in local-only mode.
+  }
+
   async syncNow(): Promise<void> {
     // No-op in local-only mode.
   }
@@ -326,6 +323,12 @@ function normalizeFirebaseOrder(raw: Record<string, unknown>): Order {
     patient_name: String(raw.patient_name || ''),
     age: typeof raw.age === 'string' && raw.age ? raw.age : undefined,
     sex: (raw.sex === 'M' || raw.sex === 'F' ? raw.sex : '') as Order['sex'],
+    clinic_id:
+      typeof raw.clinic_id === 'string' && raw.clinic_id ? raw.clinic_id : undefined,
+    doctor_name:
+      typeof raw.doctor_name === 'string' && raw.doctor_name
+        ? raw.doctor_name
+        : undefined,
     receipt_no:
       typeof raw.receipt_no === 'string' && raw.receipt_no
         ? raw.receipt_no
@@ -335,6 +338,7 @@ function normalizeFirebaseOrder(raw: Record<string, unknown>): Order {
     status: isValidOrderStatus(raw.status) ? raw.status : 'COLLECTED',
     created_at: String(raw.created_at || new Date().toISOString()),
     ready_at: typeof raw.ready_at === 'string' ? raw.ready_at : null,
+    called_in_at: typeof raw.called_in_at === 'string' ? raw.called_in_at : null,
     delivered_at: typeof raw.delivered_at === 'string' ? raw.delivered_at : null,
     synced: true
   };
@@ -385,9 +389,10 @@ function normalizeFirebaseCatalog(raw: Record<string, unknown>): TestCatalogItem
  * Security controls:
  * - Uses the official modular Firebase Realtime Database WebSocket SDK (`firebase/database`),
  *   authenticating inside encrypted `wss://` frames rather than URL query parameters.
- * - Enforces server-side `/allowed_staff/$labId/$uid === true` and leaf-only monotonic write
- *   rules in `firebase/database.rules.json`.
- * - Isolates Ready Board state in `/labs/$labId/ready_board/$labNumber` (`{ status: 'READY', updated_at }` ONLY).
+ * - Enforces server-side role allowlists in `firebase/database.rules.json`:
+ *   `/allowed_staff/$labId/$uid` (full lab read/write),
+ *   `/allowed_managers/$labId/$uid` (read-only across all days/shifts),
+ *   `/allowed_doctors/$labId/$uid` (read-only inbox + call-in / mark-seen actions).
  * - Supports Data Minimization (`Lab # + Age/Sex` only, keeping patient names local on the collection device).
  */
 export class FirebaseSyncAdapter implements SyncAdapter {
@@ -401,12 +406,12 @@ export class FirebaseSyncAdapter implements SyncAdapter {
 
   private listeners = new Set<SyncStatusListener>();
   private status: SyncStatus = 'auth_required';
+  private userRole: UserRole = 'staff';
   private pendingOutboxCount = 0;
   private lastSyncedAt: string | null = null;
   private realtimeConnected = false;
   private lastError: string | null = null;
   private authUser: StaffAuthUser | null = getCurrentStaffUser();
-  private readyBoardMap = new Map<number, ReadyBoardItem>();
 
   private activeWorkDate: string = getLocalWorkDate();
   private started = false;
@@ -445,33 +450,17 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     return this.status;
   }
 
-  private getFilteredReadyBoard(): ReadyBoardItem[] {
-    const items: ReadyBoardItem[] = [];
-    for (const entry of this.readyBoardMap.values()) {
-      const entryDate = getLocalWorkDate(new Date(entry.updated_at));
-      if (entryDate === this.activeWorkDate) {
-        items.push(entry);
-      }
-    }
-    items.sort((a, b) => {
-      const diff =
-        new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
-      return diff !== 0 ? diff : b.lab_number - a.lab_number;
-    });
-    return items;
-  }
-
   getSnapshot(): SyncSnapshot {
     return {
       mode: 'firebase',
       status: this.status,
+      userRole: this.userRole,
       pendingOutboxCount: this.pendingOutboxCount,
       lastSyncedAt: this.lastSyncedAt,
       realtimeConnected: this.realtimeConnected,
       lastError: this.lastError,
       authUser: this.authUser,
-      dataMinimization: this.dataMinimization,
-      remoteReadyBoard: this.getFilteredReadyBoard()
+      dataMinimization: this.dataMinimization
     };
   }
 
@@ -510,13 +499,9 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     return `${this.labBasePath()}/tests_catalog`;
   }
 
-  private readyBoardPath(): string {
-    return `${this.labBasePath()}/ready_board`;
-  }
-
   private allowlistErrorMessage(): string {
     const uid = this.authUser?.uid ?? 'unknown';
-    return `Access denied (PERMISSION_DENIED): Staff UID "${uid}" is not listed under /allowed_staff/${this.labKey} in Firebase Console.`;
+    return `Access denied (PERMISSION_DENIED): UID "${uid}" is not listed under /allowed_staff/${this.labKey}, /allowed_managers/${this.labKey}, or /allowed_doctors/${this.labKey} in Firebase Console.`;
   }
 
   private markAllowlistDenied(): void {
@@ -525,6 +510,30 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.lastError = this.allowlistErrorMessage();
     this.status = 'error';
     this.emit();
+  }
+
+  private async detectUserRole(): Promise<UserRole> {
+    if (!this.authUser) return 'staff';
+    const rtdb = this.getDatabaseInstance();
+    const uid = this.authUser.uid;
+    try {
+      const [staffSnap, managerSnap, doctorSnap] = await Promise.all([
+        get(ref(rtdb, `allowed_staff/${this.labKey}/${uid}`)).catch(() => null),
+        get(ref(rtdb, `allowed_managers/${this.labKey}/${uid}`)).catch(() => null),
+        get(ref(rtdb, `allowed_doctors/${this.labKey}/${uid}`)).catch(() => null)
+      ]);
+      if (staffSnap?.val() === true) {
+        this.userRole = 'staff';
+      } else if (managerSnap?.val() === true) {
+        this.userRole = 'manager';
+      } else if (doctorSnap?.val() === true) {
+        this.userRole = 'doctor';
+      }
+      this.emit();
+    } catch {
+      // Keep default role if offline or rules not yet updated
+    }
+    return this.userRole;
   }
 
   private handleOnline = (): void => {
@@ -585,7 +594,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       if (!user) {
         this.allowlistDenied = false;
         this.lastError = null;
-        this.readyBoardMap.clear();
+        this.userRole = 'staff';
         this.disconnectRealtime();
         this.status = 'auth_required';
         this.emit();
@@ -596,8 +605,10 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         this.allowlistDenied = false;
         this.lastError = null;
         if (isNavigatorOnline()) {
-          this.connectRealtime();
-          void this.syncNow();
+          void this.detectUserRole().then(() => {
+            this.connectRealtime();
+            void this.syncNow();
+          });
         } else {
           this.status = 'offline';
           this.emit();
@@ -626,6 +637,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       return;
     }
 
+    await this.detectUserRole();
     this.connectRealtime();
     await this.syncNow();
   }
@@ -650,6 +662,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderCreated(order: Order, orderTests: OrderTest[]): Promise<void> {
+    if (this.userRole === 'manager') return;
     await enqueueOutbox('order', order.id, order);
     for (const ot of orderTests) {
       await enqueueOutbox('order_test', ot.id, ot);
@@ -662,6 +675,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderTestSaved(order: Order, orderTest: OrderTest): Promise<void> {
+    if (this.userRole !== 'staff') return;
     await enqueueOutbox('order', order.id, order);
     await enqueueOutbox('order_test', orderTest.id, orderTest);
     await this.refreshOutboxCount();
@@ -672,6 +686,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderStatusChanged(order: Order): Promise<void> {
+    if (this.userRole === 'manager') return;
     await enqueueOutbox('order', order.id, order);
     await this.refreshOutboxCount();
     this.emit();
@@ -681,6 +696,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onCatalogUpdated(item: TestCatalogItem): Promise<void> {
+    if (this.userRole !== 'staff') return;
     await enqueueOutbox('catalog', item.id, item);
     await this.refreshOutboxCount();
     this.emit();
@@ -707,7 +723,10 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.emit();
 
     try {
-      await this.flushOutbox();
+      await this.detectUserRole();
+      if (this.userRole !== 'manager') {
+        await this.flushOutbox();
+      }
       await this.pullLatest(workDate);
       await this.refreshOutboxCount();
       this.lastSyncedAt = new Date().toISOString();
@@ -733,7 +752,13 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async flushOutbox(): Promise<void> {
-    if (this.flushing || !isNavigatorOnline() || !this.authUser || this.allowlistDenied) {
+    if (
+      this.flushing ||
+      this.userRole === 'manager' ||
+      !isNavigatorOnline() ||
+      !this.authUser ||
+      this.allowlistDenied
+    ) {
       return;
     }
     this.flushing = true;
@@ -805,43 +830,17 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         : order.patient_name || minimizedName,
       age: order.age || undefined,
       sex: order.sex || '',
+      clinic_id: order.clinic_id || undefined,
+      doctor_name: order.doctor_name || undefined,
       receipt_no: this.dataMinimization ? undefined : order.receipt_no || undefined,
       total_paid: Number(order.total_paid) || 0,
       is_exempt: Boolean(order.is_exempt),
       status: order.status,
       created_at: order.created_at,
       ready_at: order.ready_at ?? undefined,
+      called_in_at: order.called_in_at ?? undefined,
       delivered_at: order.delivered_at ?? undefined
     });
-  }
-
-  private async syncReadyBoardNode(
-    labNumber: number,
-    effectiveStatus: OrderStatus,
-    readyAt?: string | null
-  ): Promise<void> {
-    const rtdb = this.getDatabaseInstance();
-    const key = formatReadyBoardKey(labNumber);
-    const nodeRef = ref(rtdb, `${this.readyBoardPath()}/${key}`);
-
-    if (effectiveStatus === 'READY') {
-      const updatedAt = readyAt || new Date().toISOString();
-      await set(nodeRef, {
-        status: 'READY' as const,
-        updated_at: updatedAt
-      });
-      this.readyBoardMap.set(labNumber, {
-        lab_number: labNumber,
-        status: 'READY',
-        updated_at: updatedAt
-      });
-      return;
-    }
-
-    if (effectiveStatus === 'DELIVERED') {
-      await remove(nodeRef);
-      this.readyBoardMap.delete(labNumber);
-    }
   }
 
   private async pushOutboxItem(item: SyncOutboxItem): Promise<void> {
@@ -855,9 +854,6 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       const orderPath = `${this.ordersDayPath(order.work_date)}/${order.id}`;
       const orderRef = ref(rtdb, orderPath);
 
-      let effectiveStatus: OrderStatus = order.status;
-
-      // Protect monotonic forward status progression and post-DELIVERED immutability
       const statusSnap = await get(ref(rtdb, `${orderPath}/status`));
       const remoteStatus = statusSnap.exists() ? (statusSnap.val() as unknown) : null;
 
@@ -866,7 +862,25 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         if (localOrder && localOrder.status !== 'DELIVERED') {
           await db.orders.update(order.id, { status: 'DELIVERED' });
         }
-        await this.syncReadyBoardNode(order.lab_number, 'DELIVERED', order.ready_at);
+        return;
+      }
+
+      // Doctor role has restricted child-level write permissions ONLY on called_in_at, status->DELIVERED, delivered_at
+      if (this.userRole === 'doctor') {
+        const doctorPatch: Record<string, unknown> = {};
+        if (order.called_in_at) {
+          doctorPatch.called_in_at = order.called_in_at;
+        }
+        if (
+          order.status === 'DELIVERED' &&
+          (remoteStatus === 'COMPLETE' || remoteStatus === 'READY')
+        ) {
+          doctorPatch.status = 'DELIVERED';
+          doctorPatch.delivered_at = order.delivered_at || new Date().toISOString();
+        }
+        if (Object.keys(doctorPatch).length > 0) {
+          await update(orderRef, doctorPatch);
+        }
         return;
       }
 
@@ -874,7 +888,6 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         isValidOrderStatus(remoteStatus) &&
         ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[order.status]
       ) {
-        effectiveStatus = remoteStatus;
         const fullPayload = this.buildOutboundOrderPayload({
           ...order,
           status: remoteStatus
@@ -889,26 +902,16 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         ) {
           await db.orders.update(order.id, { status: remoteStatus });
         }
-        await this.syncReadyBoardNode(
-          order.lab_number,
-          effectiveStatus,
-          order.ready_at
-        );
         return;
       }
 
       const payload = this.buildOutboundOrderPayload(order);
       await set(orderRef, payload);
-
-      await this.syncReadyBoardNode(
-        order.lab_number,
-        effectiveStatus,
-        order.ready_at
-      );
       return;
     }
 
     if (item.entity === 'order_test') {
+      if (this.userRole !== 'staff') return;
       const ot = JSON.parse(item.payload) as OrderTest;
       const parentOrder = await db.orders.get(ot.order_id);
       const workDate =
@@ -940,6 +943,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
 
     if (item.entity === 'catalog') {
+      if (this.userRole !== 'staff') return;
       const cat = JSON.parse(item.payload) as TestCatalogItem;
       const catRef = ref(rtdb, `${this.catalogPath()}/${cat.id}`);
       await set(catRef, stripUndefined({ ...cat }));
@@ -947,6 +951,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   private async pushRemoteOrderComplete(order: Order): Promise<void> {
+    if (this.userRole !== 'staff') return;
     try {
       const rtdb = this.getDatabaseInstance();
       await update(
@@ -1013,11 +1018,10 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
 
     const rtdb = this.getDatabaseInstance();
-    const [ordersSnap, testsSnap, catalogSnap, readySnap] = await Promise.all([
+    const [ordersSnap, testsSnap, catalogSnap] = await Promise.all([
       get(ref(rtdb, this.ordersDayPath(workDate))),
       get(ref(rtdb, this.orderTestsDayPath(workDate))),
-      get(ref(rtdb, this.catalogPath())),
-      get(ref(rtdb, this.readyBoardPath()))
+      get(ref(rtdb, this.catalogPath()))
     ]);
 
     const ordersData = (ordersSnap.val() as Record<
@@ -1032,12 +1036,6 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       string,
       Record<string, unknown>
     > | null) ?? null;
-    const readyData = (readySnap.val() as Record<
-      string,
-      { status?: unknown; updated_at?: unknown }
-    > | null) ?? null;
-
-    this.applyFullReadyBoardSnapshot(readyData);
 
     const remoteCatalog = catalogData ? Object.values(catalogData) : [];
     const outboxItems = await db.sync_outbox.toArray();
@@ -1056,26 +1054,32 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     await this.mergeRemoteOrderTestsMap(testsData);
   }
 
-  private applyFullReadyBoardSnapshot(
-    readyData: Record<string, { status?: unknown; updated_at?: unknown }> | null
-  ): void {
-    this.readyBoardMap.clear();
-    if (!readyData || typeof readyData !== 'object') return;
-    for (const [key, val] of Object.entries(readyData)) {
-      const labNum = parseReadyBoardKey(key);
-      if (
-        labNum !== null &&
-        val &&
-        typeof val === 'object' &&
-        val.status === 'READY' &&
-        typeof val.updated_at === 'string'
-      ) {
-        this.readyBoardMap.set(labNum, {
-          lab_number: labNum,
-          status: 'READY',
-          updated_at: val.updated_at
-        });
-      }
+  async pullDateRange(workDates: string[]): Promise<void> {
+    if (!isNavigatorOnline() || !this.authUser || workDates.length === 0) return;
+    const rtdb = this.getDatabaseInstance();
+    goOnline(rtdb);
+
+    // Fetch days in small batches of 5 to keep mobile connections responsive
+    for (let i = 0; i < workDates.length; i += 5) {
+      const batch = workDates.slice(i, i + 5);
+      await Promise.all(
+        batch.map(async (d) => {
+          const [ordersSnap, testsSnap] = await Promise.all([
+            get(ref(rtdb, this.ordersDayPath(d))),
+            get(ref(rtdb, this.orderTestsDayPath(d)))
+          ]);
+          const ordersData = (ordersSnap.val() as Record<
+            string,
+            Record<string, unknown>
+          > | null) ?? null;
+          const testsData = (testsSnap.val() as Record<
+            string,
+            Record<string, unknown>
+          > | null) ?? null;
+          await this.mergeRemoteOrdersMap(ordersData);
+          await this.mergeRemoteOrderTestsMap(testsData);
+        })
+      );
     }
   }
 
@@ -1145,21 +1149,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       handleReadError
     );
 
-    const unsubReady = onValue(
-      ref(rtdb, this.readyBoardPath()),
-      (snap) => {
-        if (!this.started) return;
-        const val =
-          (snap.val() as Record<string, { status?: unknown; updated_at?: unknown }> | null) ??
-          null;
-        this.applyFullReadyBoardSnapshot(val);
-        this.lastSyncedAt = new Date().toISOString();
-        this.emit();
-      },
-      handleReadError
-    );
-
-    this.realtimeUnsubs = [unsubConnected, unsubOrders, unsubTests, unsubReady];
+    this.realtimeUnsubs = [unsubConnected, unsubOrders, unsubTests];
   }
 
   private disconnectRealtime(): void {
@@ -1217,7 +1207,7 @@ export async function testFirebaseConnection(
     if (!auth.currentUser) {
       // Unauthenticated probe (no tokens in URL): verify endpoint is reachable and locked down (401/403)
       const anonRes = await fetch(
-        `${cleanUrl}/labs/${encodeURIComponent(labKey)}/ready_board.json?shallow=true`
+        `${cleanUrl}/labs/${encodeURIComponent(labKey)}/tests_catalog.json?shallow=true`
       );
       if (anonRes.status === 401 || anonRes.status === 403) {
         return { ok: true };
@@ -1241,14 +1231,14 @@ export async function testFirebaseConnection(
     // Authenticated probe over Firebase Realtime Database WebSocket SDK (never puts tokens in URLs)
     const rtdb = getDatabase(app, cleanUrl);
     goOnline(rtdb);
-    await get(ref(rtdb, `labs/${labKey}/ready_board`));
+    await get(ref(rtdb, `labs/${labKey}/tests_catalog`));
     return { ok: true };
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       const uid = getCurrentStaffUser()?.uid ?? 'unknown';
       return {
         ok: false,
-        error: `Access denied (PERMISSION_DENIED): Signed-in UID "${uid}" is not listed under /allowed_staff/${labKey} in Firebase Console.`
+        error: `Access denied (PERMISSION_DENIED): Signed-in UID "${uid}" is not allowlisted under /allowed_staff/${labKey}, /allowed_managers/${labKey}, or /allowed_doctors/${labKey}.`
       };
     }
     return {
@@ -1341,6 +1331,10 @@ class DynamicSyncManager implements SyncAdapter {
 
   pullLatest(workDate?: string): Promise<void> {
     return this.active.pullLatest(workDate);
+  }
+
+  pullDateRange(workDates: string[]): Promise<void> {
+    return this.active.pullDateRange(workDates);
   }
 
   syncNow(workDate?: string): Promise<void> {

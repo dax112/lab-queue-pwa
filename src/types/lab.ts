@@ -19,7 +19,25 @@ export type OrderTestStatus = 'PENDING' | 'DONE';
 
 export type Language = 'en' | 'ar';
 
-export type AppScreen = 'collection' | 'bench' | 'ready_board';
+export type AppScreen = 'collection' | 'bench' | 'doctors' | 'manager';
+
+export type ShiftId = 'morning' | 'evening' | 'night';
+
+export type UserRole = 'staff' | 'manager' | 'doctor' | 'local';
+
+export interface ShiftDefinition {
+  id: ShiftId;
+  name_en: string;
+  name_ar: string;
+  start_hour: number; // 0..23
+  end_hour: number; // 0..23 (may wrap past midnight when start_hour > end_hour)
+}
+
+export interface ClinicOption {
+  id: string;
+  name_en: string;
+  name_ar: string;
+}
 
 export interface TestCatalogItem {
   id: string;
@@ -46,12 +64,15 @@ export interface Order {
   patient_name: string;
   age?: string;
   sex: Sex;
+  clinic_id?: string;
+  doctor_name?: string;
   receipt_no?: string;
   total_paid: number;
   is_exempt: boolean;
   status: OrderStatus;
   created_at: string;
   ready_at?: string | null;
+  called_in_at?: string | null;
   delivered_at?: string | null;
   synced: boolean;
 }
@@ -104,16 +125,12 @@ export interface StaffAuthUser {
   email: string;
 }
 
-export interface ReadyBoardItem {
-  lab_number: number;
-  status: 'READY';
-  updated_at: string;
-}
-
 export interface CreateOrderInput {
   patient_name: string;
   age?: string;
   sex: Sex;
+  clinic_id?: string;
+  doctor_name?: string;
   receipt_no?: string;
   is_exempt: boolean;
   tests: TestCatalogItem[];
