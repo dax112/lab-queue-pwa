@@ -152,7 +152,7 @@ export function RoleLoginGate({
     stationOptions.find((s) => s.id === selectedStation)?.label ?? '';
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-100 p-4">
+    <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-slate-100 p-4 pb-8">
       <div className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
         {/* Hospital Header */}
         <div className="bg-teal-800 px-5 py-5 text-white">

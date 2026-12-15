@@ -261,7 +261,7 @@ export function CollectionScreen({
   }, [mintedResult]);
 
   return (
-    <div className="mx-auto max-w-4xl px-3 pb-44 pt-3 sm:px-4">
+    <div className="mx-auto max-w-4xl px-3 pb-52 pt-3 sm:px-4">
       {/* Stage 1 / Stage 2 Mode Switcher */}
       <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/80 p-1">
         <button
