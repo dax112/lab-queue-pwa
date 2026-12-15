@@ -62,10 +62,17 @@ export function RoleLoginGate({
   const [uidCopied, setUidCopied] = useState(false);
 
   const hospitalTitle = labDisplayName.trim() || t.defaultLabHeader;
+  const isCheckingRole =
+    !isDemoPreview &&
+    Boolean(syncSnapshot.authUser) &&
+    syncSnapshot.userRole === 'unauthorized' &&
+    syncSnapshot.status === 'syncing';
+
   const isSignedInWithoutRole =
     !isDemoPreview &&
     Boolean(syncSnapshot.authUser) &&
-    syncSnapshot.userRole === 'unauthorized';
+    syncSnapshot.userRole === 'unauthorized' &&
+    syncSnapshot.status !== 'syncing';
 
   const stationOptions: Array<{
     id: StationLoginId;
@@ -183,7 +190,12 @@ export function RoleLoginGate({
             </div>
           )}
 
-          {isSignedInWithoutRole && syncSnapshot.authUser ? (
+          {isCheckingRole ? (
+            <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <RefreshCw className="h-7 w-7 animate-spin text-teal-700" />
+              <p className="text-sm font-bold text-slate-700">{t.syncStatusSyncing}</p>
+            </div>
+          ) : isSignedInWithoutRole && syncSnapshot.authUser ? (
             <div className="space-y-4">
               <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5">
                 <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />

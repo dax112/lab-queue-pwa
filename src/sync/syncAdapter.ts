@@ -535,6 +535,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
 
     const rtdb = this.getDatabaseInstance();
+    goOnline(rtdb);
     const uid = this.authUser.uid;
     try {
       const [adminSnap, collectionSnap, benchSnap, managerSnap, doctorSnap] =
