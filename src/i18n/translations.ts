@@ -11,8 +11,18 @@ export interface Translations {
   navReadyBoard: string;
   catalogBtn: string;
   lockBtn: string;
+  roleAdminBadge: string;
+  roleCollectionBadge: string;
+  roleBenchBadge: string;
   roleManagerBadge: string;
   roleDoctorBadge: string;
+  roleAllLocal: string;
+  localPreviewRoleLabel: string;
+  clinicLockedLabel: string;
+  gateSubtitle: string;
+  gateSignInPrompt: string;
+  gateNoRoleTitle: string;
+  gateNoRoleDesc: string;
   clinicLabel: string;
   doctorNameLabel: string;
   doctorNamePlaceholder: string;
@@ -312,8 +322,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navReadyBoard: 'Ready Board',
     catalogBtn: 'Settings',
     lockBtn: 'Lock',
+    roleAdminBadge: 'Admin',
+    roleCollectionBadge: 'Collection Only',
+    roleBenchBadge: 'Bench Only',
     roleManagerBadge: 'Manager (Read-Only)',
     roleDoctorBadge: 'Doctor / Clinic',
+    roleAllLocal: 'All Tabs (Local)',
+    localPreviewRoleLabel: 'Preview Role (Local Demo)',
+    clinicLockedLabel: 'Locked Clinic View',
+    gateSubtitle: 'Role-Based Hospital Lab Access',
+    gateSignInPrompt: 'Sign in with your assigned station email & password',
+    gateNoRoleTitle: 'Account Not Assigned to a Lab Role',
+    gateNoRoleDesc:
+      'Your sign-in worked, but your UID is not yet listed in any Firebase role allowlist. Share your UID below with the Hospital Admin.',
     clinicLabel: 'Clinic / Ward',
     doctorNameLabel: 'Doctor Name (Optional)',
     doctorNamePlaceholder: 'e.g. Dr. Ahmed',
@@ -605,8 +626,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navReadyBoard: 'شاشة الجاهز',
     catalogBtn: 'الإعدادات',
     lockBtn: 'قفل',
+    roleAdminBadge: 'مدير النظام',
+    roleCollectionBadge: 'الاستقبال فقط',
+    roleBenchBadge: 'المعمل فقط',
     roleManagerBadge: 'مدير المعمل (قراءة فقط)',
     roleDoctorBadge: 'طبيب / عيادة',
+    roleAllLocal: 'كل الشاشات (محلي)',
+    localPreviewRoleLabel: 'معاينة الصلاحيات (تجريبي محلي)',
+    clinicLockedLabel: 'عرض العيادة المحددة فقط',
+    gateSubtitle: 'دخول موظفي المعمل حسب الصلاحية',
+    gateSignInPrompt: 'سجّل الدخول ببريد وكلمة مرور القسم المخصص لك',
+    gateNoRoleTitle: 'لم يتم تعيين صلاحية لهذا الحساب بعد',
+    gateNoRoleDesc:
+      'تم تسجيل الدخول بنجاح، ولكن لم تتم إضافة معرّف UID الخاص بك لأي قائمة صلاحيات في Firebase. أرسل المعرّف أدناه لمدير النظام.',
     clinicLabel: 'العيادة / القسم المحوّل',
     doctorNameLabel: 'اسم الطبيب (اختياري)',
     doctorNamePlaceholder: 'مثال: د. أحمد',

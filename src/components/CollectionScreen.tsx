@@ -36,13 +36,15 @@ interface CollectionScreenProps {
   clinics: ClinicOption[];
   todaysOrders: Order[];
   todaysOrderTests: OrderTest[];
+  hasBottomNav?: boolean;
 }
 
 export function CollectionScreen({
   catalog,
   clinics,
   todaysOrders,
-  todaysOrderTests
+  todaysOrderTests,
+  hasBottomNav = true
 }: CollectionScreenProps) {
   const { lang, isRtl, t } = useLanguage();
   const [activeTab, setActiveTab] = useState<CollectionTab>('price_check');
@@ -546,8 +548,12 @@ export function CollectionScreen({
         </section>
       )}
 
-      {/* Sticky Bottom Summary / Action Dock (sits cleanly above BottomNav) */}
-      <div className="fixed inset-x-0 bottom-[62px] z-20 border-t border-slate-200 bg-white/95 px-3 py-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur sm:px-4">
+      {/* Sticky Bottom Summary / Action Dock */}
+      <div
+        className={`fixed inset-x-0 z-20 border-t border-slate-200 bg-white/95 px-3 py-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur sm:px-4 ${
+          hasBottomNav ? 'bottom-[62px]' : 'bottom-0 pb-[calc(0.625rem+env(safe-area-inset-bottom))]'
+        }`}
+      >
         <div className="mx-auto flex max-w-4xl items-center justify-between gap-2">
           {activeTab === 'price_check' ? (
             <>

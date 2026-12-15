@@ -50,6 +50,7 @@ interface DoctorInboxScreenProps {
   todaysOrderTests: OrderTest[];
   labDisplayName: string;
   userRole: UserRole;
+  doctorClinicScope?: string | null;
   onOpenPrintCard?: (orderId: string) => void;
 }
 
@@ -60,16 +61,20 @@ export function DoctorInboxScreen({
   todaysOrderTests,
   labDisplayName,
   userRole,
+  doctorClinicScope = null,
   onOpenPrintCard
 }: DoctorInboxScreenProps) {
   const { lang, t } = useLanguage();
-  const [selectedClinicId, setSelectedClinicId] = useState<string>('all');
+  const [selectedClinicId, setSelectedClinicId] = useState<string>(
+    doctorClinicScope ?? 'all'
+  );
   const [statusFilter, setStatusFilter] = useState<DoctorQueueFilter>('arrived');
   const [searchQuery, setSearchQuery] = useState('');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [inspectingOrderId, setInspectingOrderId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const effectiveClinicFilter = doctorClinicScope ?? selectedClinicId;
   const canActOnInbox = userRole !== 'manager';
 
   const catalogById = useMemo(() => {
@@ -90,35 +95,42 @@ export function DoctorInboxScreen({
     return map;
   }, [todaysOrderTests]);
 
+  const scopedOrders = useMemo(() => {
+    if (!doctorClinicScope) return todaysOrders;
+    return todaysOrders.filter(
+      (order) => (order.clinic_id || 'outpatient') === doctorClinicScope
+    );
+  }, [todaysOrders, doctorClinicScope]);
+
   const arrivedCountsByClinic = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const order of todaysOrders) {
+    for (const order of scopedOrders) {
       if (order.status === 'COMPLETE' || order.status === 'READY') {
         const cid = order.clinic_id || 'outpatient';
         counts.set(cid, (counts.get(cid) ?? 0) + 1);
       }
     }
     return counts;
-  }, [todaysOrders]);
+  }, [scopedOrders]);
 
   const totalArrived = useMemo(
     () =>
-      todaysOrders.filter((o) => o.status === 'COMPLETE' || o.status === 'READY')
+      scopedOrders.filter((o) => o.status === 'COMPLETE' || o.status === 'READY')
         .length,
-    [todaysOrders]
+    [scopedOrders]
   );
   const totalInLab = useMemo(
-    () => todaysOrders.filter((o) => o.status === 'COLLECTED').length,
-    [todaysOrders]
+    () => scopedOrders.filter((o) => o.status === 'COLLECTED').length,
+    [scopedOrders]
   );
   const totalSeen = useMemo(
-    () => todaysOrders.filter((o) => o.status === 'DELIVERED').length,
-    [todaysOrders]
+    () => scopedOrders.filter((o) => o.status === 'DELIVERED').length,
+    [scopedOrders]
   );
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return todaysOrders
+    return scopedOrders
       .filter((order) => {
         if (statusFilter === 'arrived') {
           if (order.status !== 'COMPLETE' && order.status !== 'READY') return false;
@@ -128,9 +140,9 @@ export function DoctorInboxScreen({
           return false;
         }
 
-        if (selectedClinicId !== 'all') {
+        if (effectiveClinicFilter !== 'all') {
           const cid = order.clinic_id || 'outpatient';
-          if (cid !== selectedClinicId) return false;
+          if (cid !== effectiveClinicFilter) return false;
         }
 
         if (!q) return true;
@@ -153,7 +165,7 @@ export function DoctorInboxScreen({
         }
         return b.lab_number - a.lab_number;
       });
-  }, [todaysOrders, statusFilter, selectedClinicId, searchQuery]);
+  }, [scopedOrders, statusFilter, effectiveClinicFilter, searchQuery]);
 
   const inspectingOrder = useMemo(
     () =>
@@ -230,54 +242,63 @@ export function DoctorInboxScreen({
         </div>
       </div>
 
-      {/* Clinic / Ward Filter Chips */}
-      <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
-        <button
-          type="button"
-          onClick={() => setSelectedClinicId('all')}
-          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
-            selectedClinicId === 'all'
-              ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
-              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <Building2 className="h-3.5 w-3.5" />
-          <span>{t.allClinicsLabel}</span>
-          <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
-            {totalArrived}
+      {/* Clinic / Ward Filter Chips (hidden when doctor account is locked to one clinic) */}
+      {doctorClinicScope ? (
+        <div className="mb-3 flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-extrabold text-indigo-900">
+          <Building2 className="h-4 w-4 text-indigo-700" />
+          <span>
+            {t.clinicLockedLabel}: {getClinicLabel(doctorClinicScope, clinics, lang)}
           </span>
-        </button>
+        </div>
+      ) : (
+        <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => setSelectedClinicId('all')}
+            className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
+              effectiveClinicFilter === 'all'
+                ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            <span>{t.allClinicsLabel}</span>
+            <span className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px]">
+              {totalArrived}
+            </span>
+          </button>
 
-        {clinics.map((clinic) => {
-          const active = selectedClinicId === clinic.id;
-          const arrivedCount = arrivedCountsByClinic.get(clinic.id) ?? 0;
-          return (
-            <button
-              key={clinic.id}
-              type="button"
-              onClick={() => setSelectedClinicId(clinic.id)}
-              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
-                active
-                  ? 'border-teal-700 bg-teal-700 text-white shadow-sm'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>{lang === 'ar' ? clinic.name_ar : clinic.name_en}</span>
-              {arrivedCount > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
-                    active
-                      ? 'bg-white/20 text-white'
-                      : 'bg-emerald-100 text-emerald-800'
-                  }`}
-                >
-                  {arrivedCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+          {clinics.map((clinic) => {
+            const active = effectiveClinicFilter === clinic.id;
+            const arrivedCount = arrivedCountsByClinic.get(clinic.id) ?? 0;
+            return (
+              <button
+                key={clinic.id}
+                type="button"
+                onClick={() => setSelectedClinicId(clinic.id)}
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
+                  active
+                    ? 'border-teal-700 bg-teal-700 text-white shadow-sm'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span>{lang === 'ar' ? clinic.name_ar : clinic.name_en}</span>
+                {arrivedCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {arrivedCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Status Sub-Tabs + Search */}
       <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-12">

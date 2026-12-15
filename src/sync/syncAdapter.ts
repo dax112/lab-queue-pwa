@@ -1,9 +1,12 @@
 import {
+  equalTo,
   get,
   getDatabase,
   goOffline,
   goOnline,
   onValue,
+  orderByChild,
+  query,
   ref,
   set,
   update,
@@ -43,6 +46,7 @@ export interface SyncSnapshot {
   mode: SyncProvider;
   status: SyncStatus;
   userRole: UserRole;
+  doctorClinicScope: string | null;
   pendingOutboxCount: number;
   lastSyncedAt: string | null;
   realtimeConnected: boolean;
@@ -160,6 +164,15 @@ async function seedUnsyncedLocalOrdersToOutbox(): Promise<void> {
   }
 }
 
+async function clearSyncedLocalClinicalCache(): Promise<void> {
+  const pendingCount = await db.sync_outbox.count();
+  if (pendingCount > 0) return;
+  await db.transaction('rw', db.orders, db.order_tests, async () => {
+    await db.orders.clear();
+    await db.order_tests.clear();
+  });
+}
+
 async function mergeLocalOrder(
   incoming: Order,
   pendingOutboxIds?: Set<string>
@@ -261,6 +274,7 @@ export class LocalOnlySyncAdapter implements SyncAdapter {
       mode: 'local',
       status: 'local_only',
       userRole: 'local',
+      doctorClinicScope: null,
       pendingOutboxCount: 0,
       lastSyncedAt: null,
       realtimeConnected: false,
@@ -384,16 +398,13 @@ function normalizeFirebaseCatalog(raw: Record<string, unknown>): TestCatalogItem
 }
 
 /**
- * Locked-Down Offline-First Firebase Authentication + Realtime Database Sync Adapter.
- *
- * Security controls:
- * - Uses the official modular Firebase Realtime Database WebSocket SDK (`firebase/database`),
- *   authenticating inside encrypted `wss://` frames rather than URL query parameters.
- * - Enforces server-side role allowlists in `firebase/database.rules.json`:
- *   `/allowed_staff/$labId/$uid` (full lab read/write),
- *   `/allowed_managers/$labId/$uid` (read-only across all days/shifts),
- *   `/allowed_doctors/$labId/$uid` (read-only inbox + call-in / mark-seen actions).
- * - Supports Data Minimization (`Lab # + Age/Sex` only, keeping patient names local on the collection device).
+ * Locked-Down Offline-First Firebase Authentication + Realtime Database Sync Adapter
+ * with Strict 5-Role Separation of Duties:
+ * - `/allowed_admin/$labId/$uid: true` -> Full access + Catalog/Prices/Settings
+ * - `/allowed_collection/$labId/$uid: true` -> Collection check-in ONLY (create-only)
+ * - `/allowed_bench/$labId/$uid: true` -> Lab Bench ONLY (update existing tests & order status)
+ * - `/allowed_doctors/$labId/$uid: true | "<clinicId>"` -> Doctor Inbox ONLY (clinic-scoped if string)
+ * - `/allowed_managers/$labId/$uid: true` -> Lab Manager Reports ONLY (100% read-only)
  */
 export class FirebaseSyncAdapter implements SyncAdapter {
   readonly mode = 'firebase' as const;
@@ -406,7 +417,8 @@ export class FirebaseSyncAdapter implements SyncAdapter {
 
   private listeners = new Set<SyncStatusListener>();
   private status: SyncStatus = 'auth_required';
-  private userRole: UserRole = 'staff';
+  private userRole: UserRole = 'unauthorized';
+  private doctorClinicScope: string | null = null;
   private pendingOutboxCount = 0;
   private lastSyncedAt: string | null = null;
   private realtimeConnected = false;
@@ -455,6 +467,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       mode: 'firebase',
       status: this.status,
       userRole: this.userRole,
+      doctorClinicScope: this.doctorClinicScope,
       pendingOutboxCount: this.pendingOutboxCount,
       lastSyncedAt: this.lastSyncedAt,
       realtimeConnected: this.realtimeConnected,
@@ -501,11 +514,13 @@ export class FirebaseSyncAdapter implements SyncAdapter {
 
   private allowlistErrorMessage(): string {
     const uid = this.authUser?.uid ?? 'unknown';
-    return `Access denied (PERMISSION_DENIED): UID "${uid}" is not listed under /allowed_staff/${this.labKey}, /allowed_managers/${this.labKey}, or /allowed_doctors/${this.labKey} in Firebase Console.`;
+    return `Access denied (PERMISSION_DENIED): UID "${uid}" is not assigned a role under /allowed_admin, /allowed_collection, /allowed_bench, /allowed_doctors, or /allowed_managers for lab "${this.labKey}".`;
   }
 
   private markAllowlistDenied(): void {
     this.allowlistDenied = true;
+    this.userRole = 'unauthorized';
+    this.doctorClinicScope = null;
     this.disconnectRealtime();
     this.lastError = this.allowlistErrorMessage();
     this.status = 'error';
@@ -513,25 +528,51 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   private async detectUserRole(): Promise<UserRole> {
-    if (!this.authUser) return 'staff';
+    if (!this.authUser) {
+      this.userRole = 'unauthorized';
+      this.doctorClinicScope = null;
+      return this.userRole;
+    }
+
     const rtdb = this.getDatabaseInstance();
     const uid = this.authUser.uid;
     try {
-      const [staffSnap, managerSnap, doctorSnap] = await Promise.all([
-        get(ref(rtdb, `allowed_staff/${this.labKey}/${uid}`)).catch(() => null),
-        get(ref(rtdb, `allowed_managers/${this.labKey}/${uid}`)).catch(() => null),
-        get(ref(rtdb, `allowed_doctors/${this.labKey}/${uid}`)).catch(() => null)
-      ]);
-      if (staffSnap?.val() === true) {
-        this.userRole = 'staff';
+      const [adminSnap, collectionSnap, benchSnap, managerSnap, doctorSnap] =
+        await Promise.all([
+          get(ref(rtdb, `allowed_admin/${this.labKey}/${uid}`)).catch(() => null),
+          get(ref(rtdb, `allowed_collection/${this.labKey}/${uid}`)).catch(() => null),
+          get(ref(rtdb, `allowed_bench/${this.labKey}/${uid}`)).catch(() => null),
+          get(ref(rtdb, `allowed_managers/${this.labKey}/${uid}`)).catch(() => null),
+          get(ref(rtdb, `allowed_doctors/${this.labKey}/${uid}`)).catch(() => null)
+        ]);
+
+      const doctorVal = doctorSnap?.val() as unknown;
+
+      if (adminSnap?.val() === true) {
+        this.userRole = 'admin';
+        this.doctorClinicScope = null;
+      } else if (collectionSnap?.val() === true) {
+        this.userRole = 'collection';
+        this.doctorClinicScope = null;
+      } else if (benchSnap?.val() === true) {
+        this.userRole = 'bench';
+        this.doctorClinicScope = null;
       } else if (managerSnap?.val() === true) {
         this.userRole = 'manager';
-      } else if (doctorSnap?.val() === true) {
+        this.doctorClinicScope = null;
+      } else if (doctorVal === true) {
         this.userRole = 'doctor';
+        this.doctorClinicScope = null;
+      } else if (typeof doctorVal === 'string' && doctorVal.trim().length > 0) {
+        this.userRole = 'doctor';
+        this.doctorClinicScope = doctorVal.trim();
+      } else {
+        this.userRole = 'unauthorized';
+        this.doctorClinicScope = null;
       }
       this.emit();
     } catch {
-      // Keep default role if offline or rules not yet updated
+      // Preserve last role if transiently offline
     }
     return this.userRole;
   }
@@ -545,7 +586,6 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
     this.lastError = null;
     this.allowlistDenied = false;
-    this.connectRealtime();
     void this.syncNow();
   };
 
@@ -594,8 +634,10 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       if (!user) {
         this.allowlistDenied = false;
         this.lastError = null;
-        this.userRole = 'staff';
+        this.userRole = 'unauthorized';
+        this.doctorClinicScope = null;
         this.disconnectRealtime();
+        void clearSyncedLocalClinicalCache();
         this.status = 'auth_required';
         this.emit();
         return;
@@ -604,20 +646,26 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       if (prevUid !== nextUid) {
         this.allowlistDenied = false;
         this.lastError = null;
-        if (isNavigatorOnline()) {
-          void this.detectUserRole().then(() => {
-            this.connectRealtime();
+        this.disconnectRealtime();
+        void clearSyncedLocalClinicalCache().then(() => {
+          if (isNavigatorOnline()) {
             void this.syncNow();
-          });
-        } else {
-          this.status = 'offline';
-          this.emit();
-        }
+          } else {
+            this.status = 'offline';
+            this.emit();
+          }
+        });
       }
     });
 
     this.pollTimer = window.setInterval(() => {
-      if (!this.started || !isNavigatorOnline() || !this.authUser || this.allowlistDenied) {
+      if (
+        !this.started ||
+        !isNavigatorOnline() ||
+        !this.authUser ||
+        this.allowlistDenied ||
+        this.userRole === 'unauthorized'
+      ) {
         return;
       }
       if (!this.realtimeConnected || this.pendingOutboxCount > 0) {
@@ -637,8 +685,6 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       return;
     }
 
-    await this.detectUserRole();
-    this.connectRealtime();
     await this.syncNow();
   }
 
@@ -662,7 +708,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderCreated(order: Order, orderTests: OrderTest[]): Promise<void> {
-    if (this.userRole === 'manager') return;
+    if (this.userRole !== 'admin' && this.userRole !== 'collection') return;
     await enqueueOutbox('order', order.id, order);
     for (const ot of orderTests) {
       await enqueueOutbox('order_test', ot.id, ot);
@@ -675,7 +721,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderTestSaved(order: Order, orderTest: OrderTest): Promise<void> {
-    if (this.userRole !== 'staff') return;
+    if (this.userRole !== 'admin' && this.userRole !== 'bench') return;
     await enqueueOutbox('order', order.id, order);
     await enqueueOutbox('order_test', orderTest.id, orderTest);
     await this.refreshOutboxCount();
@@ -686,7 +732,13 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onOrderStatusChanged(order: Order): Promise<void> {
-    if (this.userRole === 'manager') return;
+    if (
+      this.userRole !== 'admin' &&
+      this.userRole !== 'bench' &&
+      this.userRole !== 'doctor'
+    ) {
+      return;
+    }
     await enqueueOutbox('order', order.id, order);
     await this.refreshOutboxCount();
     this.emit();
@@ -696,7 +748,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async onCatalogUpdated(item: TestCatalogItem): Promise<void> {
-    if (this.userRole !== 'staff') return;
+    if (this.userRole !== 'admin') return;
     await enqueueOutbox('catalog', item.id, item);
     await this.refreshOutboxCount();
     this.emit();
@@ -723,8 +775,13 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     this.emit();
 
     try {
-      await this.detectUserRole();
-      if (this.userRole !== 'manager') {
+      const role = await this.detectUserRole();
+      if (role === 'unauthorized') {
+        this.markAllowlistDenied();
+        return;
+      }
+
+      if (role !== 'manager') {
         await this.flushOutbox();
       }
       await this.pullLatest(workDate);
@@ -755,6 +812,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     if (
       this.flushing ||
       this.userRole === 'manager' ||
+      this.userRole === 'unauthorized' ||
       !isNavigatorOnline() ||
       !this.authUser ||
       this.allowlistDenied
@@ -865,7 +923,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         return;
       }
 
-      // Doctor role has restricted child-level write permissions ONLY on called_in_at, status->DELIVERED, delivered_at
+      // DOCTOR: child-level patches ONLY (called_in_at, COMPLETE/READY -> DELIVERED)
       if (this.userRole === 'doctor') {
         const doctorPatch: Record<string, unknown> = {};
         if (order.called_in_at) {
@@ -884,40 +942,70 @@ export class FirebaseSyncAdapter implements SyncAdapter {
         return;
       }
 
-      if (
-        isValidOrderStatus(remoteStatus) &&
-        ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[order.status]
-      ) {
-        const fullPayload = this.buildOutboundOrderPayload({
-          ...order,
-          status: remoteStatus
-        });
-        delete fullPayload.status;
-        await update(orderRef, fullPayload);
-
-        const localOrder = await db.orders.get(order.id);
-        if (
-          localOrder &&
-          ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[localOrder.status]
-        ) {
-          await db.orders.update(order.id, { status: remoteStatus });
+      // BENCH: child-level patches ONLY on existing orders (status, ready_at, delivered_at)
+      if (this.userRole === 'bench') {
+        if (!isValidOrderStatus(remoteStatus)) return; // Bench never creates new orders
+        const benchPatch: Record<string, unknown> = {};
+        if (ORDER_STATUS_RANK[order.status] > ORDER_STATUS_RANK[remoteStatus]) {
+          benchPatch.status = order.status;
+        }
+        if (order.ready_at && (order.status === 'READY' || order.status === 'DELIVERED')) {
+          benchPatch.ready_at = order.ready_at;
+        }
+        if (order.status === 'DELIVERED' && (remoteStatus === 'COMPLETE' || remoteStatus === 'READY')) {
+          benchPatch.status = 'DELIVERED';
+          benchPatch.delivered_at = order.delivered_at || new Date().toISOString();
+        }
+        if (Object.keys(benchPatch).length > 0) {
+          await update(orderRef, benchPatch);
         }
         return;
       }
 
-      const payload = this.buildOutboundOrderPayload(order);
-      await set(orderRef, payload);
+      // COLLECTION: create-only (`!data.exists()` with `status === 'COLLECTED'`)
+      if (this.userRole === 'collection') {
+        if (remoteStatus !== null) return; // Already created on server
+        const payload = this.buildOutboundOrderPayload({
+          ...order,
+          status: 'COLLECTED'
+        });
+        await set(orderRef, payload);
+        return;
+      }
+
+      // ADMIN: full non-delivered upsert with monotonic status protection
+      if (this.userRole === 'admin') {
+        if (
+          isValidOrderStatus(remoteStatus) &&
+          ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[order.status]
+        ) {
+          const fullPayload = this.buildOutboundOrderPayload({
+            ...order,
+            status: remoteStatus
+          });
+          delete fullPayload.status;
+          await update(orderRef, fullPayload);
+          return;
+        }
+        const payload = this.buildOutboundOrderPayload(order);
+        await set(orderRef, payload);
+      }
       return;
     }
 
     if (item.entity === 'order_test') {
-      if (this.userRole !== 'staff') return;
+      if (
+        this.userRole !== 'admin' &&
+        this.userRole !== 'collection' &&
+        this.userRole !== 'bench'
+      ) {
+        return;
+      }
       const ot = JSON.parse(item.payload) as OrderTest;
       const parentOrder = await db.orders.get(ot.order_id);
       const workDate =
         parentOrder?.work_date || this.activeWorkDate || getLocalWorkDate();
 
-      // Skip stale writes for already-delivered orders (immutable in RTDB rules)
       const parentStatusSnap = await get(
         ref(rtdb, `${this.ordersDayPath(workDate)}/${ot.order_id}/status`)
       );
@@ -926,6 +1014,23 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       }
 
       const testRef = ref(rtdb, `${this.orderTestsDayPath(workDate)}/${ot.id}`);
+
+      // Collection creates initial PENDING shells ONLY
+      if (this.userRole === 'collection') {
+        const existingSnap = await get(testRef);
+        if (existingSnap.exists()) return;
+        await set(testRef, {
+          id: ot.id,
+          order_id: ot.order_id,
+          test_id: ot.test_id,
+          section: ot.section,
+          result_value: '',
+          flag: '',
+          status: 'PENDING'
+        });
+        return;
+      }
+
       const payload = stripUndefined({
         id: ot.id,
         order_id: ot.order_id,
@@ -943,7 +1048,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
 
     if (item.entity === 'catalog') {
-      if (this.userRole !== 'staff') return;
+      if (this.userRole !== 'admin') return;
       const cat = JSON.parse(item.payload) as TestCatalogItem;
       const catRef = ref(rtdb, `${this.catalogPath()}/${cat.id}`);
       await set(catRef, stripUndefined({ ...cat }));
@@ -951,7 +1056,7 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   private async pushRemoteOrderComplete(order: Order): Promise<void> {
-    if (this.userRole !== 'staff') return;
+    if (this.userRole !== 'admin' && this.userRole !== 'bench') return;
     try {
       const rtdb = this.getDatabaseInstance();
       await update(
@@ -965,17 +1070,22 @@ export class FirebaseSyncAdapter implements SyncAdapter {
 
   private async mergeRemoteOrdersMap(
     ordersData: Record<string, Record<string, unknown>> | null
-  ): Promise<void> {
-    if (!ordersData || typeof ordersData !== 'object') return;
+  ): Promise<string[]> {
+    if (!ordersData || typeof ordersData !== 'object') return [];
     const outboxItems = await db.sync_outbox.toArray();
     const pendingOutboxIds = new Set(outboxItems.map((i) => i.id));
+    const mergedOrderIds: string[] = [];
 
     await db.transaction('rw', db.orders, async () => {
       for (const rawOrder of Object.values(ordersData)) {
         if (!rawOrder || typeof rawOrder !== 'object' || !rawOrder.id) continue;
-        await mergeLocalOrder(normalizeFirebaseOrder(rawOrder), pendingOutboxIds);
+        const normalized = normalizeFirebaseOrder(rawOrder);
+        await mergeLocalOrder(normalized, pendingOutboxIds);
+        mergedOrderIds.push(normalized.id);
       }
     });
+
+    return mergedOrderIds;
   }
 
   private async mergeRemoteOrderTestsMap(
@@ -1006,8 +1116,25 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
   }
 
+  private async pullClinicScopedTests(workDate: string, orderIds: string[]): Promise<void> {
+    if (orderIds.length === 0) return;
+    const rtdb = this.getDatabaseInstance();
+    const testsRef = ref(rtdb, this.orderTestsDayPath(workDate));
+
+    for (let i = 0; i < orderIds.length; i += 6) {
+      const batch = orderIds.slice(i, i + 6);
+      await Promise.all(
+        batch.map(async (orderId) => {
+          const snap = await get(query(testsRef, orderByChild('order_id'), equalTo(orderId)));
+          const val = (snap.val() as Record<string, Record<string, unknown>> | null) ?? null;
+          await this.mergeRemoteOrderTestsMap(val);
+        })
+      );
+    }
+  }
+
   async pullLatest(workDate: string = getLocalWorkDate()): Promise<void> {
-    if (!isNavigatorOnline() || !this.authUser) return;
+    if (!isNavigatorOnline() || !this.authUser || this.userRole === 'unauthorized') return;
 
     if (workDate !== this.activeWorkDate) {
       this.activeWorkDate = workDate;
@@ -1018,6 +1145,42 @@ export class FirebaseSyncAdapter implements SyncAdapter {
     }
 
     const rtdb = this.getDatabaseInstance();
+
+    // Clinic-scoped Doctor queries ONLY their single clinic_id from Firebase
+    if (this.userRole === 'doctor' && this.doctorClinicScope) {
+      const [ordersSnap, catalogSnap] = await Promise.all([
+        get(
+          query(
+            ref(rtdb, this.ordersDayPath(workDate)),
+            orderByChild('clinic_id'),
+            equalTo(this.doctorClinicScope)
+          )
+        ),
+        get(ref(rtdb, this.catalogPath()))
+      ]);
+
+      const catalogData = (catalogSnap.val() as Record<
+        string,
+        Record<string, unknown>
+      > | null) ?? null;
+      if (catalogData) {
+        await db.transaction('rw', db.tests_catalog, async () => {
+          for (const rawCat of Object.values(catalogData)) {
+            if (!rawCat || typeof rawCat !== 'object' || !rawCat.id) continue;
+            await db.tests_catalog.put(normalizeFirebaseCatalog(rawCat));
+          }
+        });
+      }
+
+      const ordersData = (ordersSnap.val() as Record<
+        string,
+        Record<string, unknown>
+      > | null) ?? null;
+      const clinicOrderIds = await this.mergeRemoteOrdersMap(ordersData);
+      await this.pullClinicScopedTests(workDate, clinicOrderIds);
+      return;
+    }
+
     const [ordersSnap, testsSnap, catalogSnap] = await Promise.all([
       get(ref(rtdb, this.ordersDayPath(workDate))),
       get(ref(rtdb, this.orderTestsDayPath(workDate))),
@@ -1055,11 +1218,17 @@ export class FirebaseSyncAdapter implements SyncAdapter {
   }
 
   async pullDateRange(workDates: string[]): Promise<void> {
-    if (!isNavigatorOnline() || !this.authUser || workDates.length === 0) return;
+    if (
+      !isNavigatorOnline() ||
+      !this.authUser ||
+      (this.userRole !== 'admin' && this.userRole !== 'manager') ||
+      workDates.length === 0
+    ) {
+      return;
+    }
     const rtdb = this.getDatabaseInstance();
     goOnline(rtdb);
 
-    // Fetch days in small batches of 5 to keep mobile connections responsive
     for (let i = 0; i < workDates.length; i += 5) {
       const batch = workDates.slice(i, i + 5);
       await Promise.all(
@@ -1088,7 +1257,8 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       !this.started ||
       !isNavigatorOnline() ||
       !this.authUser ||
-      this.allowlistDenied
+      this.allowlistDenied ||
+      this.userRole === 'unauthorized'
     ) {
       return;
     }
@@ -1119,6 +1289,33 @@ export class FirebaseSyncAdapter implements SyncAdapter {
       }
       this.emit();
     });
+
+    if (this.userRole === 'doctor' && this.doctorClinicScope) {
+      const scopedOrdersQuery = query(
+        ref(rtdb, this.ordersDayPath(this.activeWorkDate)),
+        orderByChild('clinic_id'),
+        equalTo(this.doctorClinicScope)
+      );
+      const unsubScopedOrders = onValue(
+        scopedOrdersQuery,
+        (snap) => {
+          if (!this.started) return;
+          const val = (snap.val() as Record<string, Record<string, unknown>> | null) ?? null;
+          void this.mergeRemoteOrdersMap(val).then((orderIds) =>
+            this.pullClinicScopedTests(this.activeWorkDate, orderIds).then(() => {
+              this.lastSyncedAt = new Date().toISOString();
+              if (this.pendingOutboxCount === 0 && !this.allowlistDenied) {
+                this.status = 'connected';
+              }
+              this.emit();
+            })
+          );
+        },
+        handleReadError
+      );
+      this.realtimeUnsubs = [unsubConnected, unsubScopedOrders];
+      return;
+    }
 
     const unsubOrders = onValue(
       ref(rtdb, this.ordersDayPath(this.activeWorkDate)),
@@ -1205,7 +1402,6 @@ export async function testFirebaseConnection(
     await auth.authStateReady();
 
     if (!auth.currentUser) {
-      // Unauthenticated probe (no tokens in URL): verify endpoint is reachable and locked down (401/403)
       const anonRes = await fetch(
         `${cleanUrl}/labs/${encodeURIComponent(labKey)}/tests_catalog.json?shallow=true`
       );
@@ -1228,7 +1424,6 @@ export async function testFirebaseConnection(
       return { ok: false, error: `HTTP ${anonRes.status}: ${anonRes.statusText}` };
     }
 
-    // Authenticated probe over Firebase Realtime Database WebSocket SDK (never puts tokens in URLs)
     const rtdb = getDatabase(app, cleanUrl);
     goOnline(rtdb);
     await get(ref(rtdb, `labs/${labKey}/tests_catalog`));
@@ -1238,7 +1433,7 @@ export async function testFirebaseConnection(
       const uid = getCurrentStaffUser()?.uid ?? 'unknown';
       return {
         ok: false,
-        error: `Access denied (PERMISSION_DENIED): Signed-in UID "${uid}" is not allowlisted under /allowed_staff/${labKey}, /allowed_managers/${labKey}, or /allowed_doctors/${labKey}.`
+        error: `Access denied (PERMISSION_DENIED): Signed-in UID "${uid}" has no assigned role under /allowed_admin, /allowed_collection, /allowed_bench, /allowed_doctors, or /allowed_managers for "${labKey}".`
       };
     }
     return {

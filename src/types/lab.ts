@@ -23,7 +23,14 @@ export type AppScreen = 'collection' | 'bench' | 'doctors' | 'manager';
 
 export type ShiftId = 'morning' | 'evening' | 'night';
 
-export type UserRole = 'staff' | 'manager' | 'doctor' | 'local';
+export type UserRole =
+  | 'admin'
+  | 'collection'
+  | 'bench'
+  | 'doctor'
+  | 'manager'
+  | 'local'
+  | 'unauthorized';
 
 export interface ShiftDefinition {
   id: ShiftId;

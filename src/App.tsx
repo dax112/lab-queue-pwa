@@ -9,10 +9,11 @@ import { Header } from './components/Header';
 import { ManagerReportScreen } from './components/ManagerReportScreen';
 import { PinLockOverlay } from './components/PinLockOverlay';
 import { PrintCardModal } from './components/PrintCardModal';
+import { RoleLoginGate } from './components/RoleLoginGate';
 import { StaffLoginModal } from './components/StaffLoginModal';
 import { initDatabase } from './db/initDb';
 import { db } from './db/schema';
-import { LanguageProvider } from './i18n/LanguageContext';
+import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import {
   getClinicsList,
   getDataMinimization,
@@ -29,12 +30,31 @@ import type {
   ClinicOption,
   ShiftDefinition,
   SyncConfig,
-  TestCatalogItem
+  TestCatalogItem,
+  UserRole
 } from './types/lab';
 import { getLocalWorkDate } from './utils/format';
 import { DEFAULT_CLINICS, DEFAULT_SHIFTS } from './utils/shiftsAndClinics';
 
+type LocalPreviewRole = 'local' | 'collection' | 'bench' | 'doctor_all' | 'doctor_er' | 'manager' | 'admin';
+
+function resolveAllowedScreen(role: UserRole, current: AppScreen): AppScreen {
+  switch (role) {
+    case 'collection':
+      return 'collection';
+    case 'bench':
+      return 'bench';
+    case 'doctor':
+      return 'doctors';
+    case 'manager':
+      return 'manager';
+    default:
+      return current;
+  }
+}
+
 function LabFlowShell() {
+  const { t } = useLanguage();
   const [dbReady, setDbReady] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<AppScreen>('collection');
@@ -51,6 +71,7 @@ function LabFlowShell() {
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot>(() =>
     syncManager.getSnapshot()
   );
+  const [localPreviewRole, setLocalPreviewRole] = useState<LocalPreviewRole>('local');
   const [isLocked, setIsLocked] = useState(false);
   const [workDate, setWorkDate] = useState<string>(() => getLocalWorkDate());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -62,14 +83,35 @@ function LabFlowShell() {
     return syncManager.subscribe(setSyncSnapshot);
   }, []);
 
-  // Automatically direct read-only Managers and Doctors to their dedicated screen
-  useEffect(() => {
-    if (syncSnapshot.userRole === 'manager' && activeScreen !== 'manager') {
-      setActiveScreen('manager');
-    } else if (syncSnapshot.userRole === 'doctor' && activeScreen !== 'doctors') {
-      setActiveScreen('doctors');
+  // Derive effective role & clinic scope (preview switcher ONLY active in offline local mode)
+  const effectiveRole: UserRole = useMemo(() => {
+    if (syncSnapshot.mode === 'firebase') {
+      return syncSnapshot.userRole;
     }
-  }, [syncSnapshot.userRole, activeScreen]);
+    if (localPreviewRole === 'doctor_all' || localPreviewRole === 'doctor_er') {
+      return 'doctor';
+    }
+    return localPreviewRole;
+  }, [syncSnapshot.mode, syncSnapshot.userRole, localPreviewRole]);
+
+  const effectiveDoctorClinicScope: string | null = useMemo(() => {
+    if (syncSnapshot.mode === 'firebase') {
+      return syncSnapshot.doctorClinicScope;
+    }
+    return localPreviewRole === 'doctor_er' ? 'er' : null;
+  }, [syncSnapshot.mode, syncSnapshot.doctorClinicScope, localPreviewRole]);
+
+  // Enforce strict single-screen lock whenever role changes
+  const enforcedScreen = resolveAllowedScreen(effectiveRole, activeScreen);
+
+  useEffect(() => {
+    if (enforcedScreen !== activeScreen) {
+      setActiveScreen(enforcedScreen);
+    }
+    if (effectiveRole !== 'admin' && effectiveRole !== 'local') {
+      setCatalogOpen(false);
+    }
+  }, [enforcedScreen, activeScreen, effectiveRole]);
 
   // Initialize & seed IndexedDB once, then load settings and locked-down Firebase sync
   useEffect(() => {
@@ -105,7 +147,6 @@ function LabFlowShell() {
           setIsLocked(true);
         }
         setDbReady(true);
-        // Start locked-down Firebase sync in the background if configured (never blocks offline boot)
         void syncManager.configure(savedSync, savedMinimize);
       })
       .catch((err) => {
@@ -224,6 +265,9 @@ function LabFlowShell() {
   const effectiveLabId =
     syncConfig?.labId || getEnvFirebaseDefaults().labId || 'default';
 
+  const canOpenSettings = effectiveRole === 'admin' || effectiveRole === 'local';
+  const hasBottomNav = effectiveRole === 'admin' || effectiveRole === 'local';
+
   if (dbError) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
@@ -243,6 +287,22 @@ function LabFlowShell() {
     );
   }
 
+  // Strict Full-Screen Sign-In Gate when Firebase Cloud Sync is active
+  if (
+    syncSnapshot.mode === 'firebase' &&
+    (!syncSnapshot.authUser || syncSnapshot.userRole === 'unauthorized')
+  ) {
+    return (
+      <RoleLoginGate
+        apiKey={effectiveApiKey}
+        labId={effectiveLabId}
+        labDisplayName={labDisplayName}
+        syncSnapshot={syncSnapshot}
+        onRetrySync={() => void syncManager.syncNow(workDate)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <Header
@@ -250,30 +310,71 @@ function LabFlowShell() {
         workDate={workDate}
         isOnline={isOnline}
         syncSnapshot={syncSnapshot}
+        effectiveRole={effectiveRole}
+        doctorClinicScope={effectiveDoctorClinicScope}
+        clinics={clinics}
         hasPinEnabled={Boolean(staffPin)}
         onSyncNow={() => void syncManager.syncNow(workDate)}
         onOpenStaffLogin={() => {
           if (effectiveApiKey) {
             setStaffLoginOpen(true);
-          } else {
+          } else if (canOpenSettings) {
             setCatalogOpen(true);
           }
         }}
         onLockNow={() => setIsLocked(true)}
-        onOpenCatalog={() => setCatalogOpen(true)}
+        onOpenCatalog={() => {
+          if (canOpenSettings) setCatalogOpen(true);
+        }}
       />
 
+      {/* Local-Only Preview Switcher (NEVER rendered in Firebase production mode) */}
+      {syncSnapshot.mode === 'local' && (
+        <div className="no-print border-b border-indigo-200 bg-indigo-50/80 px-3 py-1.5">
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="font-extrabold text-indigo-900">
+              {t.localPreviewRoleLabel}:
+            </span>
+            {(
+              [
+                ['local', t.roleAllLocal],
+                ['collection', t.roleCollectionBadge],
+                ['bench', t.roleBenchBadge],
+                ['doctor_all', t.roleDoctorBadge],
+                ['doctor_er', `${t.roleDoctorBadge} (ER)`],
+                ['manager', t.roleManagerBadge],
+                ['admin', t.roleAdminBadge]
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setLocalPreviewRole(key)}
+                className={`rounded-lg px-2 py-0.5 font-bold transition ${
+                  localPreviewRole === key
+                    ? 'bg-indigo-700 text-white shadow-sm'
+                    : 'bg-white text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <main className={activePrintOrder ? 'no-print' : undefined}>
-        {activeScreen === 'collection' && (
+        {enforcedScreen === 'collection' && (
           <CollectionScreen
             catalog={catalog}
             clinics={clinics}
             todaysOrders={todaysOrders}
             todaysOrderTests={todaysOrderTests}
+            hasBottomNav={hasBottomNav}
           />
         )}
 
-        {activeScreen === 'bench' && (
+        {enforcedScreen === 'bench' && (
           <BenchScreen
             catalog={catalog}
             clinics={clinics}
@@ -283,19 +384,20 @@ function LabFlowShell() {
           />
         )}
 
-        {activeScreen === 'doctors' && (
+        {enforcedScreen === 'doctors' && (
           <DoctorInboxScreen
             catalog={catalog}
             clinics={clinics}
             todaysOrders={todaysOrders}
             todaysOrderTests={todaysOrderTests}
             labDisplayName={labDisplayName}
-            userRole={syncSnapshot.userRole}
+            userRole={effectiveRole}
+            doctorClinicScope={effectiveDoctorClinicScope}
             onOpenPrintCard={(orderId) => setPrintOrderId(orderId)}
           />
         )}
 
-        {activeScreen === 'manager' && (
+        {enforcedScreen === 'manager' && (
           <ManagerReportScreen
             workDate={workDate}
             catalog={catalog}
@@ -308,42 +410,44 @@ function LabFlowShell() {
       </main>
 
       <BottomNav
-        activeScreen={activeScreen}
-        userRole={syncSnapshot.userRole}
+        activeScreen={enforcedScreen}
+        effectiveRole={effectiveRole}
         pendingOrdersCount={pendingOrdersCount}
         readyHandOffCount={readyHandOffCount}
         doctorArrivedCount={readyHandOffCount}
         onSelectScreen={setActiveScreen}
       />
 
-      <CatalogDrawer
-        open={catalogOpen}
-        workDate={workDate}
-        catalog={catalog}
-        todaysOrders={todaysOrders}
-        todaysOrderTests={todaysOrderTests}
-        staffPin={staffPin}
-        labDisplayName={labDisplayName}
-        shifts={shifts}
-        clinics={clinics}
-        managerPhone={managerPhone}
-        syncConfig={syncConfig}
-        dataMinimization={dataMinimization}
-        syncSnapshot={syncSnapshot}
-        onPinUpdated={(nextPin) => {
-          setStaffPinState(nextPin);
-          if (!nextPin) setIsLocked(false);
-        }}
-        onLabNameUpdated={setLabDisplayNameState}
-        onShiftsUpdated={setShiftsState}
-        onClinicsUpdated={setClinicsState}
-        onManagerPhoneUpdated={setManagerPhoneState}
-        onSyncConfigUpdated={handleSyncConfigUpdated}
-        onDataMinimizationUpdated={handleDataMinimizationUpdated}
-        onSyncNow={() => void syncManager.syncNow(workDate)}
-        onLockNow={() => setIsLocked(true)}
-        onClose={() => setCatalogOpen(false)}
-      />
+      {canOpenSettings && (
+        <CatalogDrawer
+          open={catalogOpen}
+          workDate={workDate}
+          catalog={catalog}
+          todaysOrders={todaysOrders}
+          todaysOrderTests={todaysOrderTests}
+          staffPin={staffPin}
+          labDisplayName={labDisplayName}
+          shifts={shifts}
+          clinics={clinics}
+          managerPhone={managerPhone}
+          syncConfig={syncConfig}
+          dataMinimization={dataMinimization}
+          syncSnapshot={syncSnapshot}
+          onPinUpdated={(nextPin) => {
+            setStaffPinState(nextPin);
+            if (!nextPin) setIsLocked(false);
+          }}
+          onLabNameUpdated={setLabDisplayNameState}
+          onShiftsUpdated={setShiftsState}
+          onClinicsUpdated={setClinicsState}
+          onManagerPhoneUpdated={setManagerPhoneState}
+          onSyncConfigUpdated={handleSyncConfigUpdated}
+          onDataMinimizationUpdated={handleDataMinimizationUpdated}
+          onSyncNow={() => void syncManager.syncNow(workDate)}
+          onLockNow={() => setIsLocked(true)}
+          onClose={() => setCatalogOpen(false)}
+        />
+      )}
 
       <StaffLoginModal
         open={staffLoginOpen}
