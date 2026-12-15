@@ -901,19 +901,21 @@ export class FirebaseSyncAdapter implements SyncAdapter {
             ORDER_STATUS_RANK[remoteStatus] > ORDER_STATUS_RANK[order.status]
           ) {
             effectiveStatus = remoteStatus;
-            const fullPayload = this.buildOutboundOrderPayload({
-              ...order,
-              status: remoteStatus
-            });
-            delete fullPayload.status;
-            const patchRes = await this.authedFetch(orderUrl, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(fullPayload)
-            });
-            if (!patchRes.ok) {
-              const txt = await patchRes.text().catch(() => patchRes.statusText);
-              throw new Error(`Firebase order patch (${patchRes.status}): ${txt}`);
+            if (remoteStatus !== 'DELIVERED') {
+              const fullPayload = this.buildOutboundOrderPayload({
+                ...order,
+                status: remoteStatus
+              });
+              delete fullPayload.status;
+              const patchRes = await this.authedFetch(orderUrl, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(fullPayload)
+              });
+              if (!patchRes.ok) {
+                const txt = await patchRes.text().catch(() => patchRes.statusText);
+                throw new Error(`Firebase order patch (${patchRes.status}): ${txt}`);
+              }
             }
             const localOrder = await db.orders.get(order.id);
             if (
