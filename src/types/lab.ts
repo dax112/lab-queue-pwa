@@ -133,6 +133,7 @@ export interface StaffAuthUser {
 }
 
 export interface CreateOrderInput {
+  lab_number?: number;
   patient_name: string;
   age?: string;
   sex: Sex;

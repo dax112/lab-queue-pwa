@@ -23,6 +23,12 @@ export interface Translations {
   gateSignInPrompt: string;
   gateNoRoleTitle: string;
   gateNoRoleDesc: string;
+  labNumberInputLabel: string;
+  validationLabNumberInvalid: string;
+  duplicateLabNumberWarning: string;
+  labNumberingTitle: string;
+  labNumberingDesc: string;
+  continuousNumberingLabel: string;
   stationChooseLabel: string;
   stationDoctorClinicLabel: string;
   stationPasswordLabel: string;
@@ -346,6 +352,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     gateNoRoleTitle: 'Account Not Assigned to a Lab Role',
     gateNoRoleDesc:
       'Your sign-in worked, but your UID is not yet listed in any Firebase role allowlist. Share your UID below with the Hospital Admin.',
+    labNumberInputLabel: 'Lab #',
+    validationLabNumberInvalid: 'Enter a valid Lab # (1 or higher).',
+    duplicateLabNumberWarning: 'Lab # already used today on',
+    labNumberingTitle: 'Lab Register Numbering (Custom Start #)',
+    labNumberingDesc:
+      'Set any starting number (e.g. 1000 or 2045 mid-week). Staff can also edit the Lab # directly during Paid Check-In.',
+    continuousNumberingLabel: 'Continue numbering across days (do not reset to #001 daily)',
     stationChooseLabel: '1. Tap Your Station',
     stationDoctorClinicLabel: 'Clinic / Ward (leave All Clinics for rotating doctors)',
     stationPasswordLabel: '2. Enter Station Password',
@@ -662,6 +675,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     gateNoRoleTitle: 'لم يتم تعيين صلاحية لهذا الحساب بعد',
     gateNoRoleDesc:
       'تم تسجيل الدخول بنجاح، ولكن لم تتم إضافة معرّف UID الخاص بك لأي قائمة صلاحيات في Firebase. أرسل المعرّف أدناه لمدير النظام.',
+    labNumberInputLabel: 'رقم المعمل',
+    validationLabNumberInvalid: 'أدخل رقم معمل صحيح (1 أو أعلى).',
+    duplicateLabNumberWarning: 'رقم المعمل مستخدم اليوم بالفعل للمريض',
+    labNumberingTitle: 'ترقيم سجل المعمل (رقم البداية)',
+    labNumberingDesc:
+      'يمكنك اختيار أي رقم بداية (مثل 1000 أو 2045 في منتصف الأسبوع)، ويمكن للاستقبال تعديل الرقم مباشرة عند التسجيل.',
+    continuousNumberingLabel: 'استمرار الترقيم عبر الأيام (عدم التصفير يومياً إلى #001)',
     stationChooseLabel: '١. اختر القسم الخاص بك',
     stationDoctorClinicLabel: 'العيادة / القسم (اتركه «كل العيادات» للطبيب العام)',
     stationPasswordLabel: '٢. أدخل كلمة مرور القسم',

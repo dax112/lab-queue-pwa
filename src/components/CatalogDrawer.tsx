@@ -25,11 +25,15 @@ import {
   upsertCatalogTest
 } from '../repositories/catalogRepository';
 import {
+  getContinuousNumbering,
   getEnvFirebaseDefaults,
+  getNextLabNumberSeed,
   setClinicsList,
+  setContinuousNumbering,
   setDataMinimization,
   setLabDisplayName,
   setManagerPhone,
+  setNextLabNumberSeed,
   setShiftSchedule,
   setStaffPin,
   setSyncConfig
@@ -215,6 +219,9 @@ export function CatalogDrawer({
   const [shiftsSaved, setShiftsSaved] = useState(false);
   const [managerPhoneDraft, setManagerPhoneDraft] = useState(managerPhone);
   const [managerPhoneSaved, setManagerPhoneSaved] = useState(false);
+  const [nextLabNumDraft, setNextLabNumDraft] = useState('1');
+  const [continuousNum, setContinuousNum] = useState(true);
+  const [labNumSaved, setLabNumSaved] = useState(false);
   const [newClinicEn, setNewClinicEn] = useState('');
   const [newClinicAr, setNewClinicAr] = useState('');
   const [firebaseApiKeyDraft, setFirebaseApiKeyDraft] = useState(
@@ -245,6 +252,16 @@ export function CatalogDrawer({
   useEffect(() => {
     setManagerPhoneDraft(managerPhone);
   }, [managerPhone]);
+
+  useEffect(() => {
+    if (!open) return;
+    void Promise.all([getNextLabNumberSeed(), getContinuousNumbering()]).then(
+      ([seed, cont]) => {
+        setNextLabNumDraft(String(seed));
+        setContinuousNum(cont);
+      }
+    );
+  }, [open]);
 
   useEffect(() => {
     setFirebaseApiKeyDraft(syncConfig?.apiKey ?? envDefaults.apiKey ?? '');
@@ -433,6 +450,16 @@ export function CatalogDrawer({
     onManagerPhoneUpdated(managerPhoneDraft.trim());
     setManagerPhoneSaved(true);
     window.setTimeout(() => setManagerPhoneSaved(false), 2000);
+  };
+
+  const handleSaveLabNumbering = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Math.max(1, Math.floor(Number(nextLabNumDraft) || 1));
+    await setNextLabNumberSeed(num);
+    await setContinuousNumbering(continuousNum);
+    setNextLabNumDraft(String(num));
+    setLabNumSaved(true);
+    window.setTimeout(() => setLabNumSaved(false), 2000);
   };
 
   const handleAddClinic = async (e: React.FormEvent) => {
@@ -1257,6 +1284,58 @@ export function CatalogDrawer({
                   </span>
                 )}
               </div>
+            </form>
+
+            {/* Lab Numbering (Custom Start # & Continuous Across Days) */}
+            <form
+              onSubmit={handleSaveLabNumbering}
+              className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4"
+            >
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {t.labNumberingTitle}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {t.labNumberingDesc}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 font-mono text-sm font-black text-teal-700">
+                    #
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    dir="ltr"
+                    value={nextLabNumDraft}
+                    onChange={(e) => setNextLabNumDraft(e.target.value)}
+                    placeholder="1000"
+                    className="h-10 w-full rounded-xl border border-slate-300 bg-slate-50 pe-3 ps-7 font-mono text-sm font-bold text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="h-10 rounded-xl bg-teal-700 px-4 text-xs font-extrabold text-white hover:bg-teal-800"
+                >
+                  {t.saveResultBtn}
+                </button>
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={continuousNum}
+                  onChange={(e) => setContinuousNum(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span>{t.continuousNumberingLabel}</span>
+              </label>
+              {labNumSaved && (
+                <p className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                  <Check className="h-4 w-4" />
+                  {t.savedLabel}
+                </p>
+              )}
             </form>
 
             {/* 3-Shift Schedule + Lab Manager WhatsApp Phone */}

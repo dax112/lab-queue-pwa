@@ -1,4 +1,9 @@
 import { db } from '../db/schema';
+import {
+  getContinuousNumbering,
+  getNextLabNumberSeed,
+  setNextLabNumberSeed
+} from './settingsRepository';
 import { syncAdapter } from '../sync/syncAdapter';
 import type {
   CreatedOrderResult,
@@ -29,7 +34,28 @@ export async function findDuplicateReceiptToday(
 }
 
 /**
- * Atomically mints the next sequential daily Lab Number (#001, #002...) for today
+ * Computes the suggested next Lab Number using the configured starting seed
+ * and either continuous register numbering (across days) or daily numbering.
+ */
+export async function computeSuggestedNextLabNumber(
+  workDate: string = getLocalWorkDate()
+): Promise<number> {
+  const [seed, continuous] = await Promise.all([
+    getNextLabNumberSeed(),
+    getContinuousNumbering()
+  ]);
+  const relevantOrders = continuous
+    ? await db.orders.toArray()
+    : await db.orders.where('work_date').equals(workDate).toArray();
+  const maxLabNumber = relevantOrders.reduce(
+    (max, order) => (order.lab_number > max ? order.lab_number : max),
+    0
+  );
+  return Math.max(seed, maxLabNumber + 1);
+}
+
+/**
+ * Atomically mints the chosen (or next sequential) Lab Number for today
  * and persists the parent order + clinic/doctor assignment + all paid child order_tests.
  */
 export async function createPaidOrder(
@@ -49,13 +75,27 @@ export async function createPaidOrder(
     ? 0
     : input.tests.reduce((sum, test) => sum + (Number(test.price_sdg) || 0), 0);
 
+  const [seed, continuous] = await Promise.all([
+    getNextLabNumberSeed(),
+    getContinuousNumbering()
+  ]);
+
   const result = await db.transaction('rw', db.orders, db.order_tests, async () => {
-    const todaysOrders = await db.orders.where('work_date').equals(workDate).toArray();
-    const maxLabNumber = todaysOrders.reduce(
+    const relevantOrders = continuous
+      ? await db.orders.toArray()
+      : await db.orders.where('work_date').equals(workDate).toArray();
+    const maxLabNumber = relevantOrders.reduce(
       (max, order) => (order.lab_number > max ? order.lab_number : max),
       0
     );
-    const nextLabNumber = maxLabNumber + 1;
+    const autoNext = Math.max(seed, maxLabNumber + 1);
+    const customNum =
+      input.lab_number !== undefined &&
+      Number.isInteger(input.lab_number) &&
+      input.lab_number >= 1
+        ? input.lab_number
+        : null;
+    const nextLabNumber = customNum ?? autoNext;
 
     const order: Order = {
       id: generateUuid(),
@@ -95,6 +135,8 @@ export async function createPaidOrder(
     return { order, orderTests };
   });
 
+  // Advance the saved counter so subsequent check-ins continue sequentially from the chosen number
+  await setNextLabNumberSeed(result.order.lab_number + 1);
   await syncAdapter.onOrderCreated(result.order, result.orderTests);
   return result;
 }

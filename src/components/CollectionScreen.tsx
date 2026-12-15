@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
+  computeSuggestedNextLabNumber,
   createPaidOrder,
   findDuplicateReceiptToday
 } from '../repositories/orderRepository';
@@ -54,6 +55,9 @@ export function CollectionScreen({
 
   // Stage 2: Paid Check-In state
   const [paidSelectedIds, setPaidSelectedIds] = useState<Set<string>>(() => new Set());
+  const [suggestedLabNumber, setSuggestedLabNumber] = useState<number>(1);
+  const [labNumberDraft, setLabNumberDraft] = useState<string>('1');
+  const [labNumberEdited, setLabNumberEdited] = useState<boolean>(false);
   const [patientName, setPatientName] = useState('');
   const [age, setAge] = useState('');
   const [sex, setSex] = useState<Sex>('');
@@ -75,6 +79,31 @@ export function CollectionScreen({
     }
     return map;
   }, [catalog]);
+
+  // Keep suggested next Lab # synced with today's/continuous register unless manually overridden
+  useEffect(() => {
+    let active = true;
+    void computeSuggestedNextLabNumber().then((nextNum) => {
+      if (!active) return;
+      setSuggestedLabNumber(nextNum);
+      if (!labNumberEdited) {
+        setLabNumberDraft(String(nextNum));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [todaysOrders.length, labNumberEdited]);
+
+  const parsedLabNumber = useMemo(() => {
+    const n = Number(labNumberDraft.trim());
+    return Number.isInteger(n) && n >= 1 ? n : null;
+  }, [labNumberDraft]);
+
+  const duplicateLabNumberOrder = useMemo(() => {
+    if (!parsedLabNumber) return null;
+    return todaysOrders.find((o) => o.lab_number === parsedLabNumber) ?? null;
+  }, [todaysOrders, parsedLabNumber]);
 
   // Real-time duplicate receipt check for today
   useEffect(() => {
@@ -148,6 +177,7 @@ export function CollectionScreen({
 
   const resetPaidForm = () => {
     setPaidSelectedIds(new Set());
+    setLabNumberEdited(false);
     setPatientName('');
     setAge('');
     setSex('');
@@ -169,10 +199,15 @@ export function CollectionScreen({
       setFormError(t.validationTestsRequired);
       return;
     }
+    if (labNumberDraft.trim() && !parsedLabNumber) {
+      setFormError(t.validationLabNumberInvalid);
+      return;
+    }
 
     setIsSubmitting(true);
     try {
       const created = await createPaidOrder({
+        lab_number: parsedLabNumber ?? undefined,
         patient_name: patientName,
         age,
         sex,
@@ -187,6 +222,9 @@ export function CollectionScreen({
       }
       setMintedResult(created);
       resetPaidForm();
+      const nextNum = created.order.lab_number + 1;
+      setSuggestedLabNumber(nextNum);
+      setLabNumberDraft(String(nextNum));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to create order.');
     } finally {
@@ -271,9 +309,46 @@ export function CollectionScreen({
         <div className="mb-3 space-y-2.5 rounded-2xl border border-teal-200 bg-white p-3 shadow-sm">
           <p className="text-xs font-medium text-teal-800">{t.paidCheckInHint}</p>
 
-          {/* Row 1: Patient Name + Age + Sex */}
+          {/* Row 1: Lab # (editable custom start) + Patient Name + Age + Sex */}
           <div className="grid grid-cols-12 gap-2">
-            <div className="col-span-12 sm:col-span-6">
+            <div className="col-span-4 sm:col-span-3">
+              <label className="mb-1 flex items-center justify-between text-[11px] font-bold text-slate-600">
+                <span>{t.labNumberInputLabel}</span>
+                {labNumberEdited && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLabNumberEdited(false);
+                      setLabNumberDraft(String(suggestedLabNumber));
+                    }}
+                    className="text-[10px] font-bold text-teal-700 hover:underline"
+                  >
+                    Auto
+                  </button>
+                )}
+              </label>
+              <div className="relative">
+                <span className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 font-mono text-sm font-black text-teal-700">
+                  #
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  dir="ltr"
+                  value={labNumberDraft}
+                  onChange={(e) => {
+                    setLabNumberEdited(true);
+                    setLabNumberDraft(e.target.value);
+                    setFormError(null);
+                  }}
+                  placeholder={String(suggestedLabNumber)}
+                  className="h-11 w-full rounded-xl border border-teal-300 bg-teal-50/50 pe-2 ps-6 font-mono text-sm font-black text-teal-900 focus:border-teal-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                />
+              </div>
+            </div>
+
+            <div className="col-span-8 sm:col-span-5">
               <label className="mb-1 block text-[11px] font-bold text-slate-600">
                 {t.patientNameLabel} *
               </label>
@@ -305,7 +380,7 @@ export function CollectionScreen({
               />
             </div>
 
-            <div className="col-span-7 sm:col-span-4">
+            <div className="col-span-7 sm:col-span-2">
               <label className="mb-1 block text-[11px] font-bold text-slate-600">
                 {t.sexLabel}
               </label>
@@ -330,6 +405,19 @@ export function CollectionScreen({
               </div>
             </div>
           </div>
+
+          {duplicateLabNumberOrder && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                {t.duplicateLabNumberWarning}{' '}
+                <span className="font-extrabold">
+                  {formatLabNumber(duplicateLabNumberOrder.lab_number)}
+                </span>{' '}
+                ({duplicateLabNumberOrder.patient_name})
+              </span>
+            </div>
+          )}
 
           {/* Row 2: Referring Clinic / Ward + Optional Doctor Name */}
           <div className="grid grid-cols-12 gap-2">

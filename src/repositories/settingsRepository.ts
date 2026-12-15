@@ -14,6 +14,8 @@ const DATA_MINIMIZATION_KEY = 'sync_data_minimization';
 const SHIFTS_CONFIG_KEY = 'hospital_shifts_v1';
 const CLINICS_CONFIG_KEY = 'hospital_clinics_v1';
 const MANAGER_PHONE_KEY = 'manager_whatsapp_phone';
+const NEXT_LAB_NUMBER_KEY = 'next_lab_number_seed';
+const CONTINUOUS_NUMBERING_KEY = 'continuous_lab_numbering';
 
 export async function getStaffPin(): Promise<string | null> {
   const row = await db.app_meta.get(STAFF_PIN_KEY);
@@ -113,6 +115,30 @@ export async function setManagerPhone(phone: string): Promise<void> {
     return;
   }
   await db.app_meta.put({ key: MANAGER_PHONE_KEY, value: clean });
+}
+
+export async function getNextLabNumberSeed(): Promise<number> {
+  const row = await db.app_meta.get(NEXT_LAB_NUMBER_KEY);
+  const parsed = Number(row?.value);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+export async function setNextLabNumberSeed(nextNumber: number): Promise<void> {
+  const clean = Math.max(1, Math.floor(Number(nextNumber) || 1));
+  await db.app_meta.put({ key: NEXT_LAB_NUMBER_KEY, value: String(clean) });
+}
+
+export async function getContinuousNumbering(): Promise<boolean> {
+  const row = await db.app_meta.get(CONTINUOUS_NUMBERING_KEY);
+  // Default true so mid-week register numbers (e.g. #1000) continue smoothly across days
+  return row ? row.value === 'true' : true;
+}
+
+export async function setContinuousNumbering(enabled: boolean): Promise<void> {
+  await db.app_meta.put({
+    key: CONTINUOUS_NUMBERING_KEY,
+    value: enabled ? 'true' : 'false'
+  });
 }
 
 export function getEnvFirebaseDefaults(): Partial<FirebaseSyncConfig> {
