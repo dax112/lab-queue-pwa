@@ -13,7 +13,7 @@ import { RoleLoginGate } from './components/RoleLoginGate';
 import { StaffLoginModal } from './components/StaffLoginModal';
 import { initDatabase } from './db/initDb';
 import { db } from './db/schema';
-import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
+import { LanguageProvider } from './i18n/LanguageContext';
 import {
   clearStoredSyncConfigOverride,
   getClinicsList,
@@ -37,8 +37,6 @@ import type {
 import { getLocalWorkDate } from './utils/format';
 import { DEFAULT_CLINICS, DEFAULT_SHIFTS } from './utils/shiftsAndClinics';
 
-type LocalPreviewRole = 'local' | 'collection' | 'bench' | 'doctor_all' | 'doctor_er' | 'manager' | 'admin';
-
 function resolveAllowedScreen(role: UserRole, current: AppScreen): AppScreen {
   switch (role) {
     case 'collection':
@@ -55,7 +53,6 @@ function resolveAllowedScreen(role: UserRole, current: AppScreen): AppScreen {
 }
 
 function LabFlowShell() {
-  const { t } = useLanguage();
   const [dbReady, setDbReady] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [activeScreen, setActiveScreen] = useState<AppScreen>('collection');
@@ -72,8 +69,6 @@ function LabFlowShell() {
   const [syncSnapshot, setSyncSnapshot] = useState<SyncSnapshot>(() =>
     syncManager.getSnapshot()
   );
-  const [localPreviewRole, setLocalPreviewRole] = useState<LocalPreviewRole>('local');
-  const [previewLoginGate, setPreviewLoginGate] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [workDate, setWorkDate] = useState<string>(() => getLocalWorkDate());
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -85,23 +80,8 @@ function LabFlowShell() {
     return syncManager.subscribe(setSyncSnapshot);
   }, []);
 
-  // Derive effective role & clinic scope (preview switcher ONLY active in offline local mode)
-  const effectiveRole: UserRole = useMemo(() => {
-    if (syncSnapshot.mode === 'firebase') {
-      return syncSnapshot.userRole;
-    }
-    if (localPreviewRole === 'doctor_all' || localPreviewRole === 'doctor_er') {
-      return 'doctor';
-    }
-    return localPreviewRole;
-  }, [syncSnapshot.mode, syncSnapshot.userRole, localPreviewRole]);
-
-  const effectiveDoctorClinicScope: string | null = useMemo(() => {
-    if (syncSnapshot.mode === 'firebase') {
-      return syncSnapshot.doctorClinicScope;
-    }
-    return localPreviewRole === 'doctor_er' ? 'er' : null;
-  }, [syncSnapshot.mode, syncSnapshot.doctorClinicScope, localPreviewRole]);
+  const effectiveRole: UserRole = syncSnapshot.userRole;
+  const effectiveDoctorClinicScope: string | null = syncSnapshot.doctorClinicScope;
 
   // Enforce strict single-screen lock whenever role changes
   const enforcedScreen = resolveAllowedScreen(effectiveRole, activeScreen);
@@ -289,11 +269,10 @@ function LabFlowShell() {
     );
   }
 
-  // Strict Full-Screen Sign-In Gate when Firebase Cloud Sync is active (or previewed locally)
+  // Strict Full-Screen Sign-In Gate when Firebase Cloud Sync is enabled
   if (
-    (syncSnapshot.mode === 'firebase' &&
-      (!syncSnapshot.authUser || syncSnapshot.userRole === 'unauthorized')) ||
-    (syncSnapshot.mode === 'local' && previewLoginGate)
+    syncSnapshot.mode === 'firebase' &&
+    (!syncSnapshot.authUser || syncSnapshot.userRole === 'unauthorized')
   ) {
     return (
       <RoleLoginGate
@@ -302,8 +281,6 @@ function LabFlowShell() {
         labDisplayName={labDisplayName}
         clinics={clinics}
         syncSnapshot={syncSnapshot}
-        isDemoPreview={syncSnapshot.mode === 'local' && previewLoginGate}
-        onExitDemoPreview={() => setPreviewLoginGate(false)}
         onResetSyncDefaults={() => {
           void clearStoredSyncConfigOverride().then((envCfg) =>
             handleSyncConfigUpdated(envCfg)
@@ -338,48 +315,6 @@ function LabFlowShell() {
           if (canOpenSettings) setCatalogOpen(true);
         }}
       />
-
-      {/* Local-Only Preview Switcher (NEVER rendered in Firebase production mode) */}
-      {syncSnapshot.mode === 'local' && (
-        <div className="no-print border-b border-indigo-200 bg-indigo-50/80 px-3 py-1.5">
-          <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="font-extrabold text-indigo-900">
-              {t.localPreviewRoleLabel}:
-            </span>
-            {(
-              [
-                ['local', t.roleAllLocal],
-                ['collection', t.roleCollectionBadge],
-                ['bench', t.roleBenchBadge],
-                ['doctor_all', t.roleDoctorBadge],
-                ['doctor_er', `${t.roleDoctorBadge} (ER)`],
-                ['manager', t.roleManagerBadge],
-                ['admin', t.roleAdminBadge]
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setLocalPreviewRole(key)}
-                className={`rounded-lg px-2 py-0.5 font-bold transition ${
-                  localPreviewRole === key
-                    ? 'bg-indigo-700 text-white shadow-sm'
-                    : 'bg-white text-indigo-800 hover:bg-indigo-100'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setPreviewLoginGate(true)}
-              className="rounded-lg border border-teal-300 bg-teal-50 px-2 py-0.5 font-extrabold text-teal-900 hover:bg-teal-100"
-            >
-              {t.stationPreviewGateBtn}
-            </button>
-          </div>
-        </div>
-      )}
 
       <main className={activePrintOrder ? 'no-print' : undefined}>
         {enforcedScreen === 'collection' && (

@@ -235,11 +235,12 @@ export async function getSyncConfig(): Promise<SyncConfig | null> {
       const normalized = parsed ? normalizeSyncConfig(parsed) : null;
       if (normalized) return normalized;
     } catch {
-      // Fall through to env config
+      // Fall back to offline local-only mode
     }
   }
 
-  return getEnvSyncConfig();
+  // Start offline-first on local IndexedDB by default; Firebase sync is opt-in via Settings
+  return null;
 }
 
 export async function clearStoredSyncConfigOverride(): Promise<SyncConfig | null> {

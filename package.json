@@ -2,6 +2,7 @@
   "name": "lab-queue-pwa",
   "private": true,
   "version": "0.1.0",
+  "description": "Offline-first bilingual (Arabic RTL / English LTR) hospital laboratory queue, ACON Mission HA-360 CBC importer, Doctor/Clinic Inbox, 3-shift Manager Report, and optional role-isolated Firebase sync PWA.",
   "type": "module",
   "scripts": {
     "dev": "vite",
